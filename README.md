@@ -83,14 +83,37 @@ reassembled, and cleared on ACK.
    with a serial companion build, which is the build this daemon
    needs. Buy the kit, not a bare Wio-SX1262 module. The module wired
    for the XIAO nRF52840 is not interchangeable with the ESP32-S3 one.
-3. Copy `gateway-config.example.json` to `gateway-config.json` and add
-   your node IDs to the allowlist. An empty allowlist accepts nobody.
-   Run `python3 -m gateway`.
+3. Install. Put a checkout at `/opt/muse-lora` and run
+   `sudo deploy/install.sh`. It is idempotent, so rerun it after every
+   update. It creates the `lora-gw` system user (no login, in
+   `dialout` for the radios), a venv with the pinned
+   `requirements.txt`, `/etc/muse-lora/` with the example config, and
+   `deploy/muse-lora.service`. It runs the tests as `lora-gw`. It does
+   not enable the service.
+   The repo is private, so the host gets it over SSH, with no GitHub
+   credentials on the host:
+   `git bundle create /tmp/ml.bundle main`, copy the bundle over, then
+   `sudo git clone /tmp/ml.bundle /opt/muse-lora` the first time or
+   `sudo git -c safe.directory=/opt/muse-lora -C /opt/muse-lora pull
+   /tmp/ml.bundle main` after. The `safe.directory` flag is needed
+   because the checkout is owned by root and git checks the sudo user.
+   `lora-gw` must be able to run `musegadget` and reach the SDK
+   service. Check with
+   `sudo -u lora-gw musegadget send-user-msg - --session-id lora-mesh --wait 120`.
+4. Config. Copy `/etc/muse-lora/gateway-config.json.example` to
+   `/etc/muse-lora/gateway-config.json` (root:lora-gw, mode 0640). Use
+   `/dev/serial/by-id/` paths for the ports and add your node IDs to
+   the allowlist. An empty allowlist accepts nobody. The database
+   lives in `/var/lib/lora-gateway`, created by systemd.
+5. Run. `sudo systemctl enable --now muse-lora`, logs with
+   `journalctl -u muse-lora -f`. The unit does not start until the
+   config exists. To run by hand instead:
+   `python3 -m gateway <config>`.
    Flags: `--meshcore` or `--meshtastic` runs only that transport,
    even if both are configured. No flags runs every transport that has
    a port in the config. Selecting a transport with no port in the
    config is an error.
-4. First live test needs no handheld. Send a prompt from the phone app
+6. First live test needs no handheld. Send a prompt from the phone app
    on each mesh and watch for the chunked reply.
 
 ## Security

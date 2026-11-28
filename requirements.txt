@@ -1,0 +1,4 @@
+# Radio transports. The core and the simulator need neither.
+# Versions verified on the gateway Pi (Debian 12, Python 3.11), 2026-11-28.
+meshtastic==2.7.11
+meshcore==2.3.19
