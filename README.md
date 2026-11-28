@@ -73,6 +73,15 @@ reassembled at the handheld and ACK-cleared from the outbox.
    service is what Muse can run commands through on the box.
 2. Plug in a Meshtastic radio, a MeshCore radio, or both, over USB.
    Enable only the transports you configure; each is optional.
+   One compact board verified to have first-party firmware for both
+   roles is the Seeed XIAO ESP32-S3 & Wio-SX1262 kit (buy two, one per
+   mesh): it is on Meshtastic's supported device list (web flasher
+   target "Seeed Xiao ESP32-S3", and the kit ships pre-flashed), and
+   MeshCore's flasher catalog lists "Seeed Studio Xiao S3 WIO" with a
+   serial (USB) companion build, which is the variant this daemon
+   needs. Buy the kit rather than a bare Wio-SX1262 module: the module
+   version for the XIAO nRF52840 is wired differently and is not
+   interchangeable.
 3. Copy `gateway-config.example.json` to `gateway-config.json` and fill
    in your own node IDs in the allowlist. An empty allowlist accepts
    nobody. Run `python3 -m gateway`.
