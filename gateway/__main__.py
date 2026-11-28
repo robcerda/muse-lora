@@ -31,7 +31,7 @@ import sys
 import time
 import traceback
 
-from .daemon import Gateway
+from .daemon import REPLY_MAX_FRAMES, Gateway
 from .muse_client import SubprocessMuseClient
 from .store import Store
 from .transports import MeshtasticTransport, MeshCoreTransport
@@ -108,8 +108,20 @@ def main():
     except ValueError as exc:
         print(f"error: config: {exc}", file=sys.stderr)
         return 2
+    max_frames = cfg.get("reply_max_frames", REPLY_MAX_FRAMES)
+    pacing = cfg.get("reply_pacing_s", 2.0)
+    if not (isinstance(max_frames, int) and 1 <= max_frames <= 16):
+        print("error: config: reply_max_frames must be an integer, 1 to 16",
+              file=sys.stderr)
+        return 2
+    if not (isinstance(pacing, (int, float)) and 0 <= pacing <= 60):
+        print("error: config: reply_pacing_s must be 0 to 60 seconds",
+              file=sys.stderr)
+        return 2
     transports, allow = build_transports(cfg, names)
-    gw = Gateway(Store(cfg["db"]), muse, transports, allowlist=allow)
+    gw = Gateway(Store(cfg["db"]), muse, transports, allowlist=allow,
+                 reply_hint=cfg.get("reply_hint"),
+                 reply_max_frames=max_frames, reply_pacing_s=float(pacing))
     print(f"gateway up: transports={list(transports)} allowlist={len(allow)}",
           flush=True)
     while True:
@@ -119,7 +131,9 @@ def main():
             # Keep the loop alive: state is in SQLite, and a bug in one
             # pass should not drop the mesh until someone restarts it.
             traceback.print_exc()
-        time.sleep(1.0)
+        # Paced frames go out from run_once, so the loop wakes at least
+        # as often as the pacing interval.
+        time.sleep(min(1.0, pacing) if pacing > 0 else 1.0)
 
 
 if __name__ == "__main__":
