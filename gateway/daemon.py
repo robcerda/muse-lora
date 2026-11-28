@@ -28,8 +28,15 @@ from . import framing, store as store_mod
 from .muse_client import MuseResult
 from .transports import Transport
 
-REPLY_MAX_FRAMES = 4           # longer answers are cut with CUT_NOTE
+REPLY_MAX_FRAMES = 8           # longer answers are cut with CUT_NOTE
 CUT_NOTE = " [cut: full answer is in the Muse app]"
+# Prepended to every mesh prompt so Muse writes short on purpose
+# instead of being cut mid sentence. This is a soft layer only: the
+# hard bound is the frame cap below. 1000 characters of plain text
+# fit inside the 8 frame reply budget (8 x 132 payload bytes). Set
+# the reply_hint config key to "" to disable.
+DEFAULT_REPLY_HINT = ("[Via LoRa mesh: keep the reply under "
+                      "1000 characters. Longer replies are cut off.]")
 STATUS_PREFIX = "[gw] "
 RESEND_AFTER_S = 300           # timer resend for an unACKed reply
 RESEND_ON_HEARD_S = 60         # resend sooner once the node is heard again
@@ -47,7 +54,10 @@ class Gateway:
                  resend_after_s: float = RESEND_AFTER_S,
                  resend_on_heard_s: float = RESEND_ON_HEARD_S,
                  max_reply_sends: int = MAX_REPLY_SENDS,
-                 nack_quiet_s: float = NACK_QUIET_S):
+                 nack_quiet_s: float = NACK_QUIET_S,
+                 reply_hint: str = DEFAULT_REPLY_HINT,
+                 reply_max_frames: int = REPLY_MAX_FRAMES,
+                 reply_pacing_s: float = 0.0):
         self.store = store
         self.muse = muse
         self.transports = transports
@@ -57,6 +67,9 @@ class Gateway:
         self.resend_on_heard_s = resend_on_heard_s
         self.max_reply_sends = max_reply_sends
         self.nack_quiet_s = nack_quiet_s
+        self.reply_hint = reply_hint
+        self.reply_max_frames = reply_max_frames
+        self.reply_pacing_s = reply_pacing_s
         self.reasm = framing.Reassembler()
         self._counter = 0
         self._last_accept: dict[str, float] = {}
@@ -82,7 +95,9 @@ class Gateway:
         """Send frames in order. A transport error is logged, never raised:
         one bad send must not take the daemon down."""
         t = self.transports[transport_name]
-        for frame in frames:
+        for idx, frame in enumerate(frames):
+            if idx and self.reply_pacing_s > 0:
+                time.sleep(self.reply_pacing_s)
             try:
                 t.send_text(dest, frame)
             except Exception as exc:
@@ -175,6 +190,8 @@ class Gateway:
 
     # ---- Muse leg ---------------------------------------------------------
     def _ask(self, text: str) -> MuseResult:
+        if self.reply_hint:
+            text = f"{self.reply_hint}\n\n{text}"
         try:
             return self.muse.ask(text)
         except Exception as exc:
@@ -186,7 +203,9 @@ class Gateway:
     def _finish(self, row, result: MuseResult):
         sender, msgid, transport_name, _ = row
         if result.kind == "ok":
-            reply = framing.fit_frames(result.text, REPLY_MAX_FRAMES, CUT_NOTE)
+            reply = framing.sanitize_reply(result.text)
+            reply = framing.fit_frames(reply, self.reply_max_frames,
+                                       CUT_NOTE)
             self.store.set_state(sender, msgid, store_mod.ANSWERED, reply)
             out_id = self._new_msgid(reply)
             # Outbox first, then the radio: if the send fails or the
