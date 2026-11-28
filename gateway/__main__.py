@@ -31,7 +31,7 @@ import sys
 import time
 import traceback
 
-from .daemon import Gateway
+from .daemon import DEFAULT_REPLY_HINT, Gateway
 from .muse_client import SubprocessMuseClient
 from .store import Store
 from .transports import MeshtasticTransport, MeshCoreTransport
@@ -109,7 +109,10 @@ def main():
         print(f"error: config: {exc}", file=sys.stderr)
         return 2
     transports, allow = build_transports(cfg, names)
-    gw = Gateway(Store(cfg["db"]), muse, transports, allowlist=allow)
+    gw = Gateway(Store(cfg["db"]), muse, transports, allowlist=allow,
+                 reply_hint=cfg.get("reply_hint", DEFAULT_REPLY_HINT),
+                 reply_max_frames=int(cfg.get("reply_max_frames", 8)),
+                 reply_pacing_s=float(cfg.get("reply_pacing_s", 2.0)))
     print(f"gateway up: transports={list(transports)} allowlist={len(allow)}",
           flush=True)
     while True:
