@@ -36,7 +36,7 @@ sudo -u lora-gw .venv/bin/python -m gateway.simulate \
 
 It sends about five prompts tagged `[muse-lora live test]` and checks
 four things: a lossy two frame turn with a second prompt ACKed while
-Muse is busy, the 4 frame cap on a long multibyte reply, restart
+Muse is busy, the reply frame cap on a long multibyte reply, restart
 recovery without a second ask, and an outage with backoff and a single
 notice. `--live-mock` runs the same scenarios against a mock Muse.
 
@@ -63,8 +63,15 @@ notice. `--live-mock` runs the same scenarios against a mock Muse.
   Contract verified against the SDK source on 2026-11-28.
 - Daemon (`gateway/daemon.py`). Allowlist, rate limit, one Muse turn
   at a time on a worker thread, so the mesh keeps ACKing while Muse
-  thinks. Reply cap of 4 frames, `[cut]` note included. Status notices
-  to the handheld.
+  thinks. Replies are sanitized to plain text (markdown and reasoning
+  blocks stripped), then capped at `reply_max_frames` frames (default
+  8, about 1000 characters) with a `[cut]` note; a cut ends at a
+  sentence boundary when one is in range, and frames are paced by
+  `reply_pacing_s` (default 2 seconds). Every prompt carries a hint
+  asking Muse to answer under 1000 characters, so most replies fit
+  whole instead of being cut; the hint is a soft layer only, the frame
+  cap is the hard bound. Set `reply_hint` to "" in the config to
+  disable it. Status notices to the handheld.
   - Exactly once to Muse. A prompt is marked `sending` before the
     hand-off. After a crash or restart it becomes `unknown`, the
     handheld is told, and it is never asked again.
