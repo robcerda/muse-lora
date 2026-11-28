@@ -471,10 +471,6 @@ class LiveHarnessTests(unittest.TestCase):
         self.assertEqual(cli(["--live", "lora-mesh"]), 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class MeshtasticSenderFailClosedTests(unittest.TestCase):
     # Packet shape captured from the real meshtastic Python library:
     # camelCase fields, public key base64 encoded.
@@ -492,3 +488,7 @@ class MeshtasticSenderFailClosedTests(unittest.TestCase):
         from gateway.transports import meshtastic_sender
         self.assertEqual(
             meshtastic_sender(self.CAPTURED, "!11111111"), "!22222222")
+
+
+if __name__ == "__main__":
+    unittest.main()

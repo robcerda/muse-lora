@@ -100,6 +100,7 @@ class MeshtasticTransport(Transport):
         self.require_pki = require_pki
         self.pubkeys = pubkeys or {}
         self._warned_pki = False
+        self._warned_own = False
         self.iface = meshtastic.serial_interface.SerialInterface(port)
 
         def on_receive(packet, interface=None):
@@ -113,6 +114,10 @@ class MeshtasticTransport(Transport):
                 own = "!%08x" % iface.myInfo.my_node_num
             except Exception:
                 own = None
+            if own is None and not self._warned_own:
+                print("meshtastic: own node ID not known yet; dropping "
+                      "every packet until the radio reports it")
+                self._warned_own = True
             sender = meshtastic_sender(packet, own, self.require_pki,
                                        self.pubkeys)
             if sender is None:
