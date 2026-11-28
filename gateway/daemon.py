@@ -51,6 +51,12 @@ class Gateway:
 
     # ---- inbound ----------------------------------------------------------
     def handle_frame(self, transport_name: str, sender: str, frame: str):
+        # The allowlist check comes first, before reassembly and before
+        # any reply. A sender who is not on the list gets nothing back:
+        # no ACK, no status, no reassembly state. The gateway does not
+        # confirm it exists to anyone else.
+        if sender not in self.allowlist:
+            return
         parsed = framing.parse_frame(frame)
         if parsed and parsed[0] == "ack":
             self.store.mark_reply(parsed[1], store_mod.DELIVERED)
@@ -61,8 +67,6 @@ class Gateway:
         _, msgid = event
         t = self.transports[transport_name]
         t.send_text(sender, framing.ack_frame(msgid))
-        if sender not in self.allowlist:
-            return                      # silently drop non-allowlisted nodes
         now = time.time()
         if now - self._last_accept.get(sender, 0) < self.min_interval_s:
             self._status(transport_name, sender,
