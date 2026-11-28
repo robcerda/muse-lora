@@ -14,6 +14,8 @@ internet to Muse hop, and that hop is what this prototype builds.
 
 ## The shape
 
+![Architecture: handheld to Meshtastic or MeshCore mesh, to home gateway radios, to a Raspberry Pi translator, to your Muse agent over the internet, and back](docs/architecture.svg)
+
 ```
 handheld —LoRa mesh→ gateway radios —USB→ gateway host —Noise session→ Muse VM
 ```
