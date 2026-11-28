@@ -66,7 +66,9 @@ def meshtastic_sender(packet, own_id, require_pki=True, pubkeys=None):
       whose key does not match is dropped.
     """
     to_id = packet.get("toId")
-    if not to_id or to_id == "^all" or (own_id and to_id != own_id):
+    # Fail closed: until the interface reports our own node ID, nothing
+    # is accepted, not even a packet that looks addressed to us.
+    if not to_id or to_id == "^all" or not own_id or to_id != own_id:
         return None
     if require_pki:
         pki = packet.get("pki_encrypted", packet.get("pkiEncrypted"))
