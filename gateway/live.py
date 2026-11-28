@@ -21,9 +21,9 @@ Scenarios:
             duplicated; reassembled, ACKed, answered, reply ACK clears
             the outbox. A second prompt sent while Muse is still
             thinking is ACKed at once, then answered in turn.
-  cap       a long reply full of multibyte characters: within the frame
-            cap, each frame within the byte budget, ending in the cut
-            note.
+  cap       a long reply full of multibyte characters, length hint off:
+            within the frame cap, each frame within the byte budget,
+            ending in the cut note.
 Replies go through the paced outbound queue (0.5 s between frames).
   restart   the daemon dies mid request; the next one marks the prompt
             unknown, tells the handheld, and never asks Muse again.
@@ -147,12 +147,12 @@ def pump(gw, hand, until, timeout):
 PACING_S = 0.5      # set by run(); frames go through the paced queue
 
 
-def _setup(make_muse, tmp, name):
+def _setup(make_muse, tmp, name, **gateway_kw):
     sim = SimulatedTransport()
     muse = Switchable(make_muse())
     path = os.path.join(tmp, f"{name}.db")
     gw = Gateway(Store(path), muse, {"sim": sim}, allowlist={NODE},
-                 min_interval_s=0, reply_pacing_s=PACING_S)
+                 min_interval_s=0, reply_pacing_s=PACING_S, **gateway_kw)
     return sim, muse, gw, path, Handheld(sim)
 
 
@@ -184,7 +184,10 @@ def scenario_turn(make_muse, tmp, timeout):
 
 def scenario_cap(make_muse, tmp, timeout):
     c = Check("cap")
-    _, _, gw, _, hand = _setup(make_muse, tmp, "cap")
+    # No length hint here: this checks the hard cap, so Muse must be
+    # free to write long. With the hint on, Muse may well comply and
+    # leave nothing to cut.
+    _, _, gw, _, hand = _setup(make_muse, tmp, "cap", reply_hint="")
     hand.send(f"{TAG} cap test. Write about 900 characters of plain prose "
               "in German, with umlauts, em dashes and curly quotes. No "
               "markdown, no lists.")
