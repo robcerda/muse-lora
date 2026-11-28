@@ -76,8 +76,10 @@ def frame_count(text: str) -> int:
 
 
 def fit_frames(text: str, max_frames: int, note: str) -> str:
-    """Return text unchanged if it fits in max_frames, else the longest
-    prefix that still fits with note appended."""
+    """Return text unchanged if it fits in max_frames, else a prefix
+    that still fits with note appended. The prefix ends at a sentence
+    boundary when one falls in the last 40 percent of the budget, so a
+    cut reply stops at a full sentence instead of mid thought."""
     if frame_count(text) <= max_frames:
         return text
     lo, hi = 0, len(text)
@@ -87,7 +89,44 @@ def fit_frames(text: str, max_frames: int, note: str) -> str:
             lo = mid
         else:
             hi = mid - 1
-    return text[:lo].rstrip() + note
+    cut = lo
+    floor = int(lo * 0.6)
+    for i in range(lo - 1, floor, -1):
+        if text[i] in ".!?" and (i + 1 == len(text) or text[i + 1] == " "):
+            cut = i + 1
+            break
+    return text[:cut].rstrip() + note
+
+
+_THINK_RE = None
+
+
+def sanitize_reply(text: str) -> str:
+    """Reduce a Muse reply to plain mesh text, deterministically.
+
+    Strips reasoning blocks and markdown (fences, emphasis, headings,
+    tables, links, quotes) and collapses whitespace, so the frame
+    budget is spent on words, not formatting. Pure text processing:
+    no model is involved and the output is fully predictable.
+    """
+    import re as _re
+    text = _re.sub(r"<think>.*?</think>", "", text, flags=_re.S | _re.I)
+    text = _re.sub(r"```[^\n]*\n?", "", text)          # code fences
+    text = _re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)  # links
+    lines = []
+    for line in text.splitlines():
+        line = _re.sub(r"^\s{0,3}#{1,6}\s+", "", line)  # headings
+        line = _re.sub(r"^\s*>\s?", "", line)          # blockquotes
+        if _re.fullmatch(r"[\s|:\-]+", line or " "):   # table rule row
+            continue
+        line = line.replace("|", " ")                  # table cells
+        lines.append(line)
+    text = " ".join(lines)
+    text = text.replace("`", "")
+    text = _re.sub(r"(\*\*|__)(.*?)\1", r"\2", text)  # bold
+    text = _re.sub(r"(?<!\w)(\*|_)([^*_]+)\1(?!\w)", r"\2", text)
+    text = _re.sub(r"\s+", " ", text)
+    return text.strip()
 
 
 def ack_frame(msgid: str) -> str:
