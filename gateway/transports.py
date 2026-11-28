@@ -50,25 +50,87 @@ class SimulatedTransport(Transport):
         self.inbox.put((sender, text))
 
 
+def meshtastic_sender(packet, own_id, require_pki=True, pubkeys=None):
+    """Decide whether a received Meshtastic packet may reach the daemon,
+    and as whom. Returns the sender node ID, or None to drop the packet.
+
+    Rules, in order:
+    - Direct messages only. A packet addressed to the broadcast ID or
+      to any other node is dropped, so channel traffic can never inject
+      a prompt, even from an allowlisted node.
+    - With require_pki, the packet must be a PKI encrypted DM. Only the
+      holder of the sender node's private key can produce one the
+      gateway node will decrypt, which is what makes the node ID more
+      than a claim. Plaintext DMs are dropped.
+    - If pubkeys maps node IDs to expected public keys (hex), a packet
+      whose key does not match is dropped.
+    """
+    to_id = packet.get("toId")
+    if not to_id or to_id == "^all" or (own_id and to_id != own_id):
+        return None
+    if require_pki:
+        pki = packet.get("pki_encrypted", packet.get("pkiEncrypted"))
+        if not pki:
+            return None
+        if pubkeys:
+            expected = pubkeys.get(packet.get("fromId"))
+            if expected:
+                raw = packet.get("public_key", packet.get("publicKey", b""))
+                if isinstance(raw, str):
+                    import base64
+                    try:
+                        raw = base64.b64decode(raw)
+                    except Exception:
+                        return None
+                if not raw or raw.hex() != expected.lower():
+                    return None
+    return packet.get("fromId", "?")
+
+
 class MeshtasticTransport(Transport):
     name = "meshtastic"
 
-    def __init__(self, port: str | None = None):
+    def __init__(self, port: str | None = None, require_pki: bool = True,
+                 pubkeys: dict | None = None):
         super().__init__()
         import meshtastic.serial_interface  # noqa: F401  (optional dep)
         from pubsub import pub
+        self.require_pki = require_pki
+        self.pubkeys = pubkeys or {}
+        self._warned_pki = False
         self.iface = meshtastic.serial_interface.SerialInterface(port)
 
         def on_receive(packet, interface=None):
             decoded = packet.get("decoded", {})
             text = decoded.get("text")
-            if text:
-                self.inbox.put((packet.get("fromId", "?"), text))
+            if not text:
+                return
+            own = None
+            iface = interface or self.iface
+            try:
+                own = "!%08x" % iface.myInfo.my_node_num
+            except Exception:
+                own = None
+            sender = meshtastic_sender(packet, own, self.require_pki,
+                                       self.pubkeys)
+            if sender is None:
+                if (self.require_pki and not self._warned_pki
+                        and packet.get("toId") == own):
+                    print("meshtastic: dropped a DM that was not PKI "
+                          "encrypted (meshtastic_require_pki is on)")
+                    self._warned_pki = True
+                return
+            self.inbox.put((sender, text))
 
         pub.subscribe(on_receive, "meshtastic.receive.text")
 
     def send_text(self, dest, text):
-        self.iface.sendText(text, destinationId=dest)
+        # PKI encrypted DMs when the node supports them: the reply gets
+        # the same protection as the prompt.
+        try:
+            self.iface.sendText(text, destinationId=dest, wantAck=True)
+        except TypeError:
+            self.iface.sendText(text, destinationId=dest)
 
 
 class MeshCoreTransport(Transport):
@@ -114,8 +176,10 @@ class MeshCoreTransport(Transport):
             if text:
                 self.inbox.put((sender, text))
 
+        # Direct messages only. CHANNEL_MSG_RECV is deliberately not
+        # subscribed: a channel message must never reach the daemon,
+        # even from an allowlisted contact.
         self._mc.subscribe(EventType.CONTACT_MSG_RECV, on_msg)
-        self._mc.subscribe(EventType.CHANNEL_MSG_RECV, on_msg)
         await self._mc.start_auto_message_fetching()
 
     # Backwards compatible name: the bootstrap coroutine.
