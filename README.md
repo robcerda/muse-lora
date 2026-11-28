@@ -22,7 +22,7 @@ Muse does not consume MQTT.
 
 ## What is built
 
-Pure stdlib Python for the core. 38 unit tests pass. The end to end
+Pure stdlib Python for the core. 40 unit tests pass. The end to end
 simulation passes: `python3 -m gateway.simulate`.
 
 Live test, no radios needed: the real daemon loop and the real Muse
