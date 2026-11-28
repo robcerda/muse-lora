@@ -140,3 +140,39 @@ class MeshCoreTransportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TransportSelectionTests(unittest.TestCase):
+    CFG = {"meshtastic_port": "/dev/ttyUSB0", "meshcore_port": "/dev/ttyUSB1"}
+
+    def test_no_flags_runs_all_configured(self):
+        from gateway.__main__ import enabled_transports
+        self.assertEqual(enabled_transports(self.CFG, None),
+                         ["meshtastic", "meshcore"])
+
+    def test_flag_selects_only_that_transport(self):
+        from gateway.__main__ import enabled_transports
+        self.assertEqual(enabled_transports(self.CFG, {"meshcore"}),
+                         ["meshcore"])
+        self.assertEqual(enabled_transports(self.CFG, {"meshtastic"}),
+                         ["meshtastic"])
+
+    def test_both_flags_run_both(self):
+        from gateway.__main__ import enabled_transports
+        self.assertEqual(
+            enabled_transports(self.CFG, {"meshtastic", "meshcore"}),
+            ["meshtastic", "meshcore"])
+
+    def test_selected_but_unconfigured_is_an_error(self):
+        from gateway.__main__ import enabled_transports
+        with self.assertRaises(ValueError):
+            enabled_transports({"meshtastic_port": "/dev/ttyUSB0"},
+                               {"meshcore"})
+
+    def test_parse_args(self):
+        from gateway.__main__ import parse_args
+        self.assertEqual(parse_args([]), ("gateway-config.json", None))
+        self.assertEqual(parse_args(["cfg.json", "--meshcore"]),
+                         ("cfg.json", {"meshcore"}))
+        self.assertEqual(parse_args(["--meshtastic"]),
+                         ("gateway-config.json", {"meshtastic"}))
