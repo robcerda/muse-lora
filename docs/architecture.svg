@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 620" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#57606a"/>
+    </marker>
+  </defs>
+  <style>
+    .box{fill:#f6f8fa;stroke:#d0d7de;stroke-width:1.5}
+    .accent{fill:#eef4fb;stroke:#0969da;stroke-width:1.5}
+    .t{font-size:15px;font-weight:600;fill:#1f2328}
+    .s{font-size:12px;fill:#57606a}
+    .flow{stroke:#57606a;stroke-width:2;fill:none;marker-start:url(#arr);marker-end:url(#arr)}
+    .lbl{font-size:12px;font-weight:600;fill:#0969da}
+  </style>
+
+  <rect class="box" x="180" y="8" width="300" height="62" rx="14"/>
+  <text class="t" x="330" y="33" text-anchor="middle">You, out in the field</text>
+  <text class="s" x="330" y="53" text-anchor="middle">Handheld node, or phone app + radio for testing</text>
+
+  <path class="flow" d="M270,70 C220,95 160,105 150,128"/>
+  <path class="flow" d="M390,70 C440,95 500,105 510,128"/>
+  <text class="lbl" x="150" y="98" text-anchor="middle">pick a mesh</text>
+  <text class="lbl" x="510" y="98" text-anchor="middle">or the other</text>
+
+  <rect class="accent" x="20" y="130" width="270" height="104" rx="14"/>
+  <text class="t" x="155" y="156" text-anchor="middle">Meshtastic mesh (RF only)</text>
+  <text class="s" x="155" y="176" text-anchor="middle">Your packet hops node to node</text>
+  <text class="s" x="155" y="193" text-anchor="middle">Managed flooding, 3 to 7 hops</text>
+  <text class="s" x="155" y="210" text-anchor="middle">No internet anywhere in this leg</text>
+
+  <rect class="accent" x="370" y="130" width="270" height="104" rx="14"/>
+  <text class="t" x="505" y="156" text-anchor="middle">MeshCore mesh (RF only)</text>
+  <text class="s" x="505" y="176" text-anchor="middle">Your packet travels via repeaters</text>
+  <text class="s" x="505" y="193" text-anchor="middle">First flood, then a learned path</text>
+  <text class="s" x="505" y="210" text-anchor="middle">No internet anywhere in this leg</text>
+
+  <path class="flow" d="M155,234 C180,262 250,268 290,282"/>
+  <path class="flow" d="M505,234 C480,262 410,268 370,282"/>
+
+  <rect class="box" x="150" y="284" width="360" height="62" rx="14"/>
+  <text class="t" x="330" y="309" text-anchor="middle">Home gateway radios</text>
+  <text class="s" x="330" y="329" text-anchor="middle">One Meshtastic node + one MeshCore companion, both on USB</text>
+
+  <path class="flow" d="M330,346 L330,372"/>
+
+  <rect class="box" x="110" y="374" width="440" height="104" rx="14"/>
+  <text class="t" x="330" y="399" text-anchor="middle">Raspberry Pi at home: the translator</text>
+  <text class="s" x="330" y="419" text-anchor="middle">Checks your node ID against the allowlist</text>
+  <text class="s" x="330" y="436" text-anchor="middle">Reassembles chunks, dedupes, queues in SQLite</text>
+  <text class="s" x="330" y="453" text-anchor="middle">Remembers which mesh each message came in on</text>
+
+  <path class="flow" d="M330,478 L330,504"/>
+  <text class="lbl" x="345" y="496">internet, normal broadband</text>
+
+  <rect class="accent" x="150" y="506" width="360" height="72" rx="14"/>
+  <text class="t" x="330" y="533" text-anchor="middle">Your Muse agent</text>
+  <text class="s" x="330" y="553" text-anchor="middle">Pi is paired as a Muse Gadget, encrypted Noise session</text>
+  <text class="s" x="330" y="568" text-anchor="middle">Mesh prompts land in a dedicated lora-mesh chat</text>
+
+  <text class="s" x="330" y="606" text-anchor="middle">Every arrow is two way. The reply travels the same road backwards, out on the mesh the prompt came in on.</text>
+</svg>
