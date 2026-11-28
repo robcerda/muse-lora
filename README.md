@@ -29,7 +29,7 @@ from the radios into the host is the clean path.
 
 ## What is built and verified
 
-Pure stdlib Python, no dependencies for the core. 9 unit tests pass and
+Pure stdlib Python, no dependencies for the core. 14 unit tests pass and
 the end-to-end simulation passes (`python3 -m gateway.simulate`):
 
 - **Framing** (`gateway/framing.py`): one protocol above both meshes.
@@ -84,7 +84,11 @@ reassembled at the handheld and ACK-cleared from the outbox.
    interchangeable.
 3. Copy `gateway-config.example.json` to `gateway-config.json` and fill
    in your own node IDs in the allowlist. An empty allowlist accepts
-   nobody. Run `python3 -m gateway`.
+   nobody. Run `python3 -m gateway`. To run only one mesh even when
+   both are configured, pass a flag: `python3 -m gateway --meshcore`
+   or `python3 -m gateway --meshtastic`. With no flags, every
+   transport that has a port in the config runs. Selecting a
+   transport whose port is not in the config is an error.
 4. First live test needs no handheld hardware: send a prompt from the
    phone app on each mesh and watch for the chunked reply.
 
