@@ -61,7 +61,10 @@ def build_transports(cfg: dict, names: list[str]):
     for name in names:
         port = cfg[f"{name}_port"]
         if name == "meshtastic":
-            transports[name] = MeshtasticTransport(port)
+            transports[name] = MeshtasticTransport(
+                port,
+                require_pki=cfg.get("meshtastic_require_pki", True),
+                pubkeys=cfg.get("meshtastic_pubkeys", {}))
         else:
             mc = MeshCoreTransport(port)
             mc.start_sync()
