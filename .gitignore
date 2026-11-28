@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+gateway-config.json
+*.db
+.venv/
