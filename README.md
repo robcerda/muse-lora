@@ -68,12 +68,11 @@ reassembled, and cleared on ACK.
 
 ## Deploy
 
-1. Use an always on Linux host at home. A Raspberry Pi is enough.
-   Install the Muse Gadget Linux SDK and pair it in the Muse app.
-   Confirm this round trips from a shell:
-   `musegadget send-user-msg - --session-id lora-mesh --wait 120`.
-   Run the SDK under a low privilege account. That service is what
-   Muse can run commands through on the host.
+1. Use an always on Linux host at home. A Raspberry Pi is enough, with
+   Bluetooth for pairing. `deploy/install.sh` (step 3) installs the
+   Muse Gadget Linux SDK for you, pinned to one commit, with the SDK's
+   own installer checked against a pinned SHA-256. Get an SDK token at
+   gadgets.muse.ai first.
 2. Plug in one radio per mesh you want, over USB. Two radios run both
    meshes at once. One radio runs one mesh.
    Radio pick, verified 2026-11-28: the Seeed XIAO ESP32-S3 and
@@ -84,12 +83,28 @@ reassembled, and cleared on ACK.
    needs. Buy the kit, not a bare Wio-SX1262 module. The module wired
    for the XIAO nRF52840 is not interchangeable with the ESP32-S3 one.
 3. Install. Put a checkout at `/opt/muse-lora` and run
-   `sudo deploy/install.sh`. It is idempotent, so rerun it after every
-   update. It creates the `lora-gw` system user (no login, in
-   `dialout` for the radios), a venv with the pinned
-   `requirements.txt`, `/etc/muse-lora/` with the example config, and
-   `deploy/muse-lora.service`. It runs the tests as `lora-gw`. It does
-   not enable the service.
+   `sudo deploy/install.sh` from a terminal (`ssh -t`), phone in hand.
+   It is idempotent, so rerun it after every update. It:
+   - creates `muse`, an unprivileged account with no sudo and a
+     locked password. Muse's commands run as `muse`, so whatever that
+     account can do, your Muse can do on this host.
+   - installs the Muse Gadget SDK with `--run-as muse`. It asks for
+     your SDK token (hidden) and opens Bluetooth pairing: in the Muse
+     app, Settings > Devices > Developer mode, then add the device.
+     Without a terminal, or with `MUSE_LORA_NO_PAIR=1`, it installs
+     unpaired; rerun from a terminal to pair.
+   - creates `lora-gw`, the gateway's account: no login, in `dialout`
+     for the radios and in the `muse` group, which is the only group
+     allowed on the SDK socket (`/run/musegadget/musegadget.sock`,
+     root:muse 0660).
+   - builds a venv with the pinned `requirements.txt`, writes
+     `/etc/muse-lora/` with the example config, installs
+     `deploy/muse-lora.service`, and runs the tests as `lora-gw`. It
+     does not enable the service.
+
+   To move the SDK pin, read the new `linux/install.sh`, then update
+   `SDK_COMMIT` and `SDK_INSTALLER_SHA256` together.
+
    The repo is private, so the host gets it over SSH, with no GitHub
    credentials on the host:
    `git bundle create /tmp/ml.bundle main`, copy the bundle over, then
@@ -97,9 +112,9 @@ reassembled, and cleared on ACK.
    `sudo git -c safe.directory=/opt/muse-lora -C /opt/muse-lora pull
    /tmp/ml.bundle main` after. The `safe.directory` flag is needed
    because the checkout is owned by root and git checks the sudo user.
-   `lora-gw` must be able to run `musegadget` and reach the SDK
-   service. Check with
-   `sudo -u lora-gw musegadget send-user-msg - --session-id lora-mesh --wait 120`.
+
+   Check the Muse leg once paired, as the gateway will run it:
+   `echo hi | sudo -u lora-gw musegadget send-user-msg - --session-id lora-mesh --wait 120`.
 4. Config. Copy `/etc/muse-lora/gateway-config.json.example` to
    `/etc/muse-lora/gateway-config.json` (root:lora-gw, mode 0640). Use
    `/dev/serial/by-id/` paths for the ports and add your node IDs to

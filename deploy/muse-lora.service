@@ -1,13 +1,14 @@
 [Unit]
 Description=LoRa to Muse gateway
-After=network-online.target
-Wants=network-online.target
+After=network-online.target musegadget.service
+Wants=network-online.target musegadget.service
 ConditionPathExists=/etc/muse-lora/gateway-config.json
 
 [Service]
 User=lora-gw
 Group=lora-gw
-SupplementaryGroups=dialout
+# dialout: the radios. muse: the musegadget socket (root:muse 0660).
+SupplementaryGroups=dialout muse
 WorkingDirectory=/opt/muse-lora
 ExecStart=/opt/muse-lora/.venv/bin/python -m gateway /etc/muse-lora/gateway-config.json
 Environment=PYTHONUNBUFFERED=1
@@ -16,9 +17,9 @@ StateDirectoryMode=0750
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=yes
-# full, not strict: the musegadget CLI must reach the SDK service socket.
-# Tighten once that socket path is known.
-ProtectSystem=full
+# strict still lets the CLI connect to /run/musegadget/musegadget.sock
+# (verified); StateDirectory stays writable.
+ProtectSystem=strict
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

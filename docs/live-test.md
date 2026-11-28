@@ -8,9 +8,11 @@ can get in. Run it in order. Each step has a pass condition.
 Hardware: gateway Pi, two Seeed XIAO ESP32-S3 and Wio-SX1262 kits,
 antennas fitted before power, two USB data cables.
 
-1. Pi. Install the Muse Gadget Linux SDK, pair it in the Muse app,
-   and confirm this round trips from a shell:
-   `musegadget send-user-msg - --session-id lora-mesh --wait 120`.
+1. Pi. Run `sudo deploy/install.sh` from a terminal with your SDK
+   token and phone ready; it installs the Muse Gadget SDK and pairs it
+   (README, Deploy step 3). Confirm this round trips, as the gateway's
+   own account:
+   `echo hi | sudo -u lora-gw musegadget send-user-msg - --session-id lora-mesh --wait 120`.
    Create the `lora-mesh` chat in the app first. A fast reply on a
    brand new chat can be missed.
    Pass: reply text in the shell.
