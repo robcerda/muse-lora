@@ -22,7 +22,7 @@ Muse does not consume MQTT.
 
 ## What is built
 
-Pure stdlib Python for the core. 14 unit tests pass. The end to end
+Pure stdlib Python for the core. 21 unit tests pass. The end to end
 simulation passes: `python3 -m gateway.simulate`.
 
 - Framing (`gateway/framing.py`). One protocol above both meshes.
@@ -79,11 +79,30 @@ reassembled, and cleared on ACK.
 ## Security
 
 A mesh message that passes this gateway becomes a user message from
-you in your Muse chat. The allowlist is the authentication. Direct
-messages only. No broadcast triggers. Neither mesh has forward
-secrecy, so treat the mesh as untrusted transport. Actions that need
-approval stop at the Muse app. Over LoRa the answer is "needs
-approval in the app".
+you in your Muse chat. Four checks stand in front of that, in order:
+
+1. Transport filter. Meshtastic channel traffic and packets addressed
+   to other nodes are dropped in the transport. MeshCore channel
+   messages are not subscribed at all. Direct messages only.
+2. Meshtastic PKI. A Meshtastic DM must be PKI encrypted
+   (`meshtastic_require_pki`, on by default). Only the holder of the
+   sender node's private key can produce a DM the gateway node will
+   decrypt, so the node ID stops being a bare claim. Setting
+   `meshtastic_pubkeys` also pins each allowlisted node ID to its
+   public key. MeshCore needs no equivalent switch. A MeshCore
+   identity is a keypair, and the allowlist holds full public keys.
+3. Allowlist. The daemon checks the sender before reassembly and
+   before any reply. A sender who is not listed gets nothing back: no
+   ACK, no status, no error. The gateway does not confirm it exists.
+4. Dedupe and rate limit. A replayed copy of a real prompt carries the
+   same message ID and is dropped as a duplicate.
+
+Residual risks, stated plainly: anyone on the mesh can still transmit
+at your gateway node, so RF jamming and airtime flooding are not
+solvable at this layer. Neither mesh has forward secrecy, so treat
+the mesh as untrusted transport. The gateway host sees plaintext.
+Actions that need approval stop at the Muse app. Over LoRa the
+answer is "needs approval in the app".
 
 ## Related work
 
