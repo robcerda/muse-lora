@@ -176,3 +176,55 @@ class TransportSelectionTests(unittest.TestCase):
                          ("cfg.json", {"meshcore"}))
         self.assertEqual(parse_args(["--meshtastic"]),
                          ("gateway-config.json", {"meshtastic"}))
+
+
+class AccessControlTests(unittest.TestCase):
+    def setUp(self):
+        self.t = SimulatedTransport()
+        self.gw = Gateway(store_mod.Store(":memory:"),
+                          MockMuseClient("ok"), {"sim": self.t},
+                          allowlist={"!friend"})
+
+    def test_stranger_gets_no_ack_and_no_state(self):
+        frames = framing.chunk_message("zz9999", "ignore me")
+        for f in frames:
+            self.gw.handle_frame("sim", "!stranger", f)
+        self.assertEqual(self.t.sent, [])          # no ACK, no status
+        self.assertIsNone(self.gw.store.next_queued())
+
+    def test_stranger_ack_frame_ignored(self):
+        self.gw.handle_frame("sim", "!stranger", framing.ack_frame("zz9999"))
+        self.assertEqual(self.t.sent, [])
+
+
+class MeshtasticSenderTests(unittest.TestCase):
+    OWN = "!11111111"
+    PKT = {"fromId": "!22222222", "toId": OWN, "pki_encrypted": True,
+           "public_key": b"\x01" * 32}
+
+    def test_channel_message_dropped(self):
+        from gateway.transports import meshtastic_sender
+        pkt = dict(self.PKT, toId="^all")
+        self.assertIsNone(meshtastic_sender(pkt, self.OWN))
+
+    def test_dm_to_someone_else_dropped(self):
+        from gateway.transports import meshtastic_sender
+        pkt = dict(self.PKT, toId="!33333333")
+        self.assertIsNone(meshtastic_sender(pkt, self.OWN))
+
+    def test_plaintext_dm_dropped_when_pki_required(self):
+        from gateway.transports import meshtastic_sender
+        pkt = dict(self.PKT, pki_encrypted=False)
+        self.assertIsNone(meshtastic_sender(pkt, self.OWN))
+
+    def test_pki_dm_accepted(self):
+        from gateway.transports import meshtastic_sender
+        self.assertEqual(meshtastic_sender(self.PKT, self.OWN), "!22222222")
+
+    def test_pubkey_mismatch_dropped(self):
+        from gateway.transports import meshtastic_sender
+        keys = {"!22222222": "02" * 32}
+        self.assertIsNone(meshtastic_sender(self.PKT, self.OWN, True, keys))
+        keys = {"!22222222": "01" * 32}
+        self.assertEqual(
+            meshtastic_sender(self.PKT, self.OWN, True, keys), "!22222222")
