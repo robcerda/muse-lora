@@ -22,13 +22,15 @@ Muse does not consume MQTT.
 
 ## What is built
 
-Pure stdlib Python for the core. 21 unit tests pass. The end to end
+Pure stdlib Python for the core. 35 unit tests pass. The end to end
 simulation passes: `python3 -m gateway.simulate`.
 
 - Framing (`gateway/framing.py`). One protocol above both meshes.
-  Format `C1|<msgid>|<part>/<total>|<chunk>`, 132 chars per frame, so a
-  frame fits the smaller MeshCore budget. ACK and NACK frames.
-  Out of order and duplicate parts handled.
+  Format `C1|<msgid>|<part>/<total>|<chunk>`, at most 150 UTF-8 bytes
+  per frame, header included, so a frame fits the smaller MeshCore
+  budget. The budget is bytes, not characters, and a frame never
+  splits a character. ACK and NACK frames. Out of order and duplicate
+  parts handled.
 - Store (`gateway/store.py`). SQLite queue for prompts and replies.
   Three acks exist in this system: LoRa delivery, Muse accepting the
   prompt, the reply reaching the handheld. None implies the others.
@@ -38,10 +40,25 @@ simulation passes: `python3 -m gateway.simulate`.
   Exit 0: reply text. Exit 3: prompt delivered, no answer yet; never
   retried. Exit 1 with "May not have been delivered": delivery
   unknown; never retried. Other exit 1: not delivered; safe to retry.
+  CLI fails to start: not delivered. CLI hangs past its timeout:
+  unknown.
   Contract verified against the SDK source on 2026-11-28.
 - Daemon (`gateway/daemon.py`). Allowlist, rate limit, one Muse turn
-  at a time, reply cap of 4 frames with a `[cut]` note, status notices
-  to the handheld, reply resend until the handheld ACKs.
+  at a time on a worker thread, so the mesh keeps ACKing while Muse
+  thinks. Reply cap of 4 frames, `[cut]` note included. Status notices
+  to the handheld.
+  - Exactly once to Muse. A prompt is marked `sending` before the
+    hand-off. After a crash or restart it becomes `unknown`, the
+    handheld is told, and it is never asked again.
+  - Not delivered to Muse: retried with backoff from 30 s up to 30
+    min. The handheld hears about it once, not on every retry.
+  - Replies go to the outbox before the radio. Without a handheld
+    ACK, a reply is resent after 5 min, or after 1 min once the node
+    is heard again, 4 sends at most. A handheld NACK gets only the
+    missing parts. A prompt stalled for 30 s with parts missing gets
+    a NACK from the gateway.
+  - A failed radio send or a bug in one loop pass is logged, not
+    fatal.
 - Transports (`gateway/transports.py`). Meshtastic via the official
   Python API. MeshCore via meshcore_py. Both send and receive.
 

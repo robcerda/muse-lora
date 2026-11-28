@@ -5,10 +5,13 @@
 Flow per prompt:
   frames -> Reassembler -> allowlist -> Store.accept_prompt (dedupe)
   -> immediate status reply to the handheld ('queued')
-  -> serialized Muse leg (one waiting request per session)
-  -> reply chunked into C1 frames on the originating transport
-  -> handheld ACK (A1) marks it delivered; no ACK, it stays in the outbox
-     and is resent when the node is next heard.
+  -> serialized Muse leg (one waiting request per session), on a worker
+     thread so the mesh side keeps ACKing and reassembling meanwhile
+  -> reply written to the outbox, then chunked into C1 frames on the
+     originating transport
+  -> handheld ACK (A1) marks it delivered. Without one, the reply is
+     resent when the node is next heard or on a timer, up to a limit.
+     A handheld NACK (N1) gets just the missing parts again.
 
 The daemon authenticates at the application layer: a mesh packet becomes
 a user message to Muse, so only allowlisted node identities are ever
@@ -16,38 +19,93 @@ injected, direct messages only, rate limited.
 """
 from __future__ import annotations
 
+import queue
+import sys
+import threading
 import time
 
 from . import framing, store as store_mod
 from .muse_client import MuseResult
 from .transports import Transport
 
-REPLY_CAP_CHARS = 528          # 4 frames; longer answers are cut with a note
+REPLY_MAX_FRAMES = 4           # longer answers are cut with CUT_NOTE
+CUT_NOTE = " [cut: full answer is in the Muse app]"
 STATUS_PREFIX = "[gw] "
+RESEND_AFTER_S = 300           # timer resend for an unACKed reply
+RESEND_ON_HEARD_S = 60         # resend sooner once the node is heard again
+MAX_REPLY_SENDS = 4            # first send plus three resends
+NACK_QUIET_S = 30              # NACK a partial prompt after this much quiet
+
+
+def _log(msg: str):
+    print(msg, file=sys.stderr, flush=True)
 
 
 class Gateway:
     def __init__(self, store, muse, transports: dict[str, Transport],
-                 allowlist: set[str], min_interval_s: float = 20.0):
+                 allowlist: set[str], min_interval_s: float = 20.0,
+                 resend_after_s: float = RESEND_AFTER_S,
+                 resend_on_heard_s: float = RESEND_ON_HEARD_S,
+                 max_reply_sends: int = MAX_REPLY_SENDS,
+                 nack_quiet_s: float = NACK_QUIET_S):
         self.store = store
         self.muse = muse
         self.transports = transports
         self.allowlist = allowlist
         self.min_interval_s = min_interval_s
+        self.resend_after_s = resend_after_s
+        self.resend_on_heard_s = resend_on_heard_s
+        self.max_reply_sends = max_reply_sends
+        self.nack_quiet_s = nack_quiet_s
         self.reasm = framing.Reassembler()
         self._counter = 0
         self._last_accept: dict[str, float] = {}
+        self._sender_transport: dict[str, str] = {}
+        self._inflight = None
+        self._results: queue.Queue = queue.Queue()
+        for sender, msgid, transport_name in store.recover_interrupted():
+            _log(f"recovered {sender}/{msgid}: interrupted mid request, "
+                 "marked unknown")
+            if transport_name in self.transports:
+                self._status(transport_name, sender,
+                             "gateway restarted during a request; delivery "
+                             "to Muse is uncertain, check the app before "
+                             "resending")
 
     # ---- outbound helpers -------------------------------------------------
-    def _send_message(self, transport_name: str, dest: str, text: str) -> str:
+    def _new_msgid(self, text: str) -> str:
         self._counter += 1
-        msgid = framing.new_msgid("gateway", text, self._counter)
-        for frame in framing.chunk_message(msgid, text):
-            self.transports[transport_name].send_text(dest, frame)
+        return framing.new_msgid("gateway", text, self._counter)
+
+    def _send_frames(self, transport_name: str, dest: str,
+                     frames: list[str]) -> bool:
+        """Send frames in order. A transport error is logged, never raised:
+        one bad send must not take the daemon down."""
+        t = self.transports[transport_name]
+        for frame in frames:
+            try:
+                t.send_text(dest, frame)
+            except Exception as exc:
+                _log(f"{transport_name}: send to {dest} failed: {exc}")
+                return False
+        return True
+
+    def _send_message(self, transport_name: str, dest: str, text: str) -> str:
+        msgid = self._new_msgid(text)
+        self._send_frames(transport_name, dest,
+                          framing.chunk_message(msgid, text))
         return msgid
 
     def _status(self, transport_name: str, dest: str, text: str):
         self._send_message(transport_name, dest, STATUS_PREFIX + text)
+
+    def _transmit_reply(self, msgid, dest, transport_name, text) -> bool:
+        # Counted as a send even when it fails, so a broken radio cannot
+        # turn the resend loop into a tight retry loop.
+        ok = self._send_frames(transport_name, dest,
+                               framing.chunk_message(msgid, text))
+        self.store.mark_reply_sent(msgid)
+        return ok
 
     # ---- inbound ----------------------------------------------------------
     def handle_frame(self, transport_name: str, sender: str, frame: str):
@@ -57,16 +115,27 @@ class Gateway:
         # confirm it exists to anyone else.
         if sender not in self.allowlist:
             return
+        self._sender_transport[sender] = transport_name
         parsed = framing.parse_frame(frame)
         if parsed and parsed[0] == "ack":
-            self.store.mark_reply(parsed[1], store_mod.DELIVERED)
+            row = self.store.get_reply(parsed[1])
+            if row and row[0] == sender:
+                self.store.mark_reply(parsed[1], store_mod.DELIVERED)
             return
+        if parsed and parsed[0] == "nack":
+            self._resend_parts(sender, parsed[1], parsed[2])
+            return
+        self._handle_data(transport_name, sender, frame)
+        # The node is in range right now: a good moment for a resend.
+        self.resend_pending_replies(dest=sender,
+                                    min_age=self.resend_on_heard_s)
+
+    def _handle_data(self, transport_name: str, sender: str, frame: str):
         text, event = self.reasm.feed(sender, frame)
         if text is None:
             return
         _, msgid = event
-        t = self.transports[transport_name]
-        t.send_text(sender, framing.ack_frame(msgid))
+        self._send_frames(transport_name, sender, [framing.ack_frame(msgid)])
         now = time.time()
         if now - self._last_accept.get(sender, 0) < self.min_interval_s:
             self._status(transport_name, sender,
@@ -80,30 +149,53 @@ class Gateway:
         self._status(transport_name, sender,
                      "queued, asking Muse (mesh replies are slow)")
 
+    def _resend_parts(self, sender: str, msgid: str, parts: list[int]):
+        row = self.store.get_reply(msgid)
+        if not row or row[0] != sender:
+            return
+        dest, transport_name, text = row
+        if transport_name not in self.transports:
+            return
+        frames = framing.chunk_message(msgid, text)
+        wanted = [frames[i - 1] for i in parts if 1 <= i <= len(frames)]
+        self._send_frames(transport_name, dest, wanted)
+
     def poll_transports(self):
         for name, t in self.transports.items():
             for sender, frame in t.poll():
                 self.handle_frame(name, sender, frame)
 
+    def nack_stalled(self):
+        """Ask the handheld for the missing parts of a stalled prompt."""
+        for sender, msgid, missing in self.reasm.stalled(self.nack_quiet_s):
+            transport_name = self._sender_transport.get(sender)
+            if transport_name and missing:
+                self._send_frames(transport_name, sender,
+                                  [framing.nack_frame(msgid, missing)])
+
     # ---- Muse leg ---------------------------------------------------------
-    def process_next(self) -> bool:
-        """One serialized Muse turn. Returns False when the queue is empty."""
-        row = self.store.next_queued()
-        if not row:
-            return False
-        sender, msgid, transport_name, text = row
-        result: MuseResult = self.muse.ask(text)
+    def _ask(self, text: str) -> MuseResult:
+        try:
+            return self.muse.ask(text)
+        except Exception as exc:
+            # Unknown, not failed: the prompt may have gone through, and
+            # a retry could put it in front of Muse twice.
+            _log(f"muse leg raised: {exc!r}")
+            return MuseResult("unknown")
+
+    def _finish(self, row, result: MuseResult):
+        sender, msgid, transport_name, _ = row
         if result.kind == "ok":
-            reply = result.text
-            if len(reply) > REPLY_CAP_CHARS:
-                reply = (reply[:REPLY_CAP_CHARS] +
-                         " [cut: full answer is in the Muse app]")
+            reply = framing.fit_frames(result.text, REPLY_MAX_FRAMES, CUT_NOTE)
             self.store.set_state(sender, msgid, store_mod.ANSWERED, reply)
-            out_id = self._send_message(transport_name, sender, reply)
+            out_id = self._new_msgid(reply)
+            # Outbox first, then the radio: if the send fails or the
+            # daemon dies mid send, the resend path still has the reply.
             self.store.queue_reply(out_id, sender, transport_name, reply)
             self.store.set_state(sender, msgid, store_mod.SENT)
+            self._transmit_reply(out_id, sender, transport_name, reply)
         elif result.kind in ("no_answer", "partial"):
-            self.store.set_state(sender, msgid, result.kind.upper())
+            self.store.set_state(sender, msgid, result.kind)
             self._status(transport_name, sender,
                          "sent to Muse but no answer inside the wait "
                          "window; it may still land in the app")
@@ -112,25 +204,70 @@ class Gateway:
             self._status(transport_name, sender,
                          "delivery to Muse is uncertain; not retrying, "
                          "check the app before resending")
-        else:  # failed: not delivered, safe to retry later
+        else:  # failed: not delivered, retried later with backoff
             self.store.set_state(sender, msgid, store_mod.FAILED)
-            self._status(transport_name, sender,
-                         "could not reach Muse, will retry from the queue")
-            # put it back for a later pass
-            self.store.db.execute(
-                "UPDATE prompts SET state=? WHERE sender=? AND msgid=?",
-                (store_mod.QUEUED, sender, msgid))
-            self.store.db.commit()
+            if self.store.attempts(sender, msgid) == 1:
+                self._status(transport_name, sender,
+                             "could not reach Muse, will keep retrying "
+                             "from the queue")
+
+    def process_next(self) -> bool:
+        """One serialized Muse turn, synchronously. Returns False when
+        nothing is due. The run loop uses the threaded path instead."""
+        row = self.store.next_queued()
+        if not row:
+            return False
+        self.store.mark_sending(row[0], row[1])
+        self._finish(row, self._ask(row[3]))
         return True
 
-    def resend_pending_replies(self):
-        """Replies whose handheld ACK never arrived get one resend pass
-        whenever called (the run loop calls this when a node is heard)."""
-        for msgid, dest, transport_name, text in self.store.pending_replies():
-            for frame in framing.chunk_message(msgid, text):
-                self.transports[transport_name].send_text(dest, frame)
+    def _start_next(self):
+        if self._inflight is not None:
+            return
+        row = self.store.next_queued()
+        if not row:
+            return
+        self.store.mark_sending(row[0], row[1])
+        self._inflight = row
+
+        def work():
+            self._results.put((row, self._ask(row[3])))
+
+        threading.Thread(target=work, name="muse-leg", daemon=True).start()
+
+    def collect_result(self, timeout: float | None = None) -> bool:
+        """Apply a finished Muse turn, if any. Blocks up to timeout."""
+        try:
+            row, result = self._results.get(timeout=timeout) \
+                if timeout else self._results.get_nowait()
+        except queue.Empty:
+            return False
+        self._inflight = None
+        self._finish(row, result)
+        return True
+
+    # ---- outbox -----------------------------------------------------------
+    def resend_pending_replies(self, dest: str | None = None,
+                               min_age: float | None = None):
+        """Resend replies with no handheld ACK whose last send is at
+        least min_age old. After max_reply_sends a reply expires."""
+        min_age = self.resend_after_s if min_age is None else min_age
+        now = time.time()
+        for msgid, d, transport_name, text, sends, sent_at in \
+                self.store.pending_replies(dest):
+            if sent_at is not None and now - sent_at < min_age:
+                continue
+            if sends >= self.max_reply_sends:
+                self.store.mark_reply(msgid, store_mod.EXPIRED)
+                _log(f"reply {msgid} to {d} expired without an ACK")
+                continue
+            if transport_name in self.transports:
+                self._transmit_reply(msgid, d, transport_name, text)
 
     def run_once(self):
         self.poll_transports()
-        self.process_next()
+        self.collect_result()
+        self._start_next()
+        self.nack_stalled()
         self.reasm.expire()
+        self.resend_pending_replies()

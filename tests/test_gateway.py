@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -138,10 +139,6 @@ class MeshCoreTransportTests(unittest.TestCase):
             fresh.send_text("ab" * 32, "too early")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TransportSelectionTests(unittest.TestCase):
     CFG = {"meshtastic_port": "/dev/ttyUSB0", "meshcore_port": "/dev/ttyUSB1"}
 
@@ -228,3 +225,232 @@ class MeshtasticSenderTests(unittest.TestCase):
         keys = {"!22222222": "01" * 32}
         self.assertEqual(
             meshtastic_sender(self.PKT, self.OWN, True, keys), "!22222222")
+
+
+# ---- review fixes: restart safety, crash safety, backoff, threading,
+# ---- resend and NACK, byte budget, reply cap ----------------------------
+
+class _FailMuse:
+    def __init__(self):
+        self.prompts = []
+
+    def ask(self, prompt):
+        from gateway.muse_client import MuseResult
+        self.prompts.append(prompt)
+        return MuseResult("failed")
+
+
+class _RaisingMuse:
+    def ask(self, prompt):
+        raise RuntimeError("boom")
+
+
+class _BlockingMuse:
+    def __init__(self):
+        import threading
+        self.release = threading.Event()
+        self.prompts = []
+
+    def ask(self, prompt):
+        from gateway.muse_client import MuseResult
+        self.prompts.append(prompt)
+        self.release.wait(5)
+        return MuseResult("ok", "late answer")
+
+
+class _FlakyTransport(SimulatedTransport):
+    def __init__(self):
+        super().__init__()
+        self.broken = True
+
+    def send_text(self, dest, text):
+        if self.broken and text.startswith("C1|") and "[gw]" not in text:
+            raise RuntimeError("radio timeout")
+        super().send_text(dest, text)
+
+
+def _data_texts(sent):
+    """Reassemble every C1 message in a sent list: {msgid: text}."""
+    r = framing.Reassembler()
+    out = {}
+    for _, f in sent:
+        text, event = r.feed("gw", f)
+        if text is not None:
+            out[event[1]] = text
+    return out
+
+
+class ReviewFixTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.path = os.path.join(self.tmp, "t.db")
+        self.sim = SimulatedTransport()
+
+    def gw(self, muse, transport=None, **kw):
+        kw.setdefault("min_interval_s", 0)
+        return Gateway(store_mod.Store(self.path), muse,
+                       {"sim": transport or self.sim},
+                       allowlist={"!ok"}, **kw)
+
+    def inject(self, gw, text, sender="!ok", counter=1):
+        mid = framing.new_msgid(sender, text, counter)
+        for f in framing.chunk_message(mid, text):
+            gw.transports["sim"].inject(sender, f)
+        gw.poll_transports()
+        return mid
+
+    # 1. restart mid request never re-asks Muse
+    def test_restart_mid_request_is_unknown_not_requeued(self):
+        gw = self.gw(MockMuseClient("x"))
+        mid = self.inject(gw, "q")
+        gw.store.mark_sending("!ok", mid)          # then the process dies
+        muse = MockMuseClient("x")
+        gw2 = self.gw(muse)
+        self.assertEqual(gw2.store.get("!ok", mid)[1], store_mod.UNKNOWN)
+        self.assertFalse(gw2.process_next())
+        self.assertEqual(muse.prompts, [])
+        notes = _data_texts(self.sim.sent).values()
+        self.assertTrue(any("restarted" in t for t in notes))
+
+    # 2. exceptions do not kill the daemon or lose replies
+    def test_muse_exception_is_unknown(self):
+        gw = self.gw(_RaisingMuse())
+        mid = self.inject(gw, "q")
+        self.assertTrue(gw.process_next())
+        self.assertEqual(gw.store.get("!ok", mid)[1], store_mod.UNKNOWN)
+
+    def test_send_failure_keeps_reply_for_resend(self):
+        flaky = _FlakyTransport()
+        gw = self.gw(MockMuseClient("the answer"), flaky)
+        self.inject(gw, "q")
+        gw.process_next()                          # reply send raises
+        pending = gw.store.pending_replies()
+        self.assertEqual(len(pending), 1)
+        flaky.broken = False
+        gw.resend_pending_replies(min_age=0)
+        self.assertIn("the answer", _data_texts(flaky.sent).values())
+
+    def test_subprocess_errors_map_to_safe_kinds(self):
+        import subprocess
+        from unittest import mock
+        from gateway.muse_client import SubprocessMuseClient
+        c = SubprocessMuseClient(binary="/nonexistent/musegadget")
+        self.assertEqual(c.ask("q").kind, "failed")
+        with mock.patch("subprocess.run",
+                        side_effect=subprocess.TimeoutExpired("x", 1)):
+            self.assertEqual(SubprocessMuseClient().ask("q").kind, "unknown")
+
+    # 3. failed prompts back off and notify once
+    def test_failed_backs_off_and_notifies_once(self):
+        muse = _FailMuse()
+        gw = self.gw(muse)
+        mid = self.inject(gw, "q")
+        self.assertTrue(gw.process_next())
+        self.assertFalse(gw.process_next())        # inside the backoff
+        self.assertEqual(len(muse.prompts), 1)
+        later = gw.store.next_queued(now=time.time() + 31)
+        self.assertEqual(later[1], mid)
+        gw.store.db.execute("UPDATE prompts SET updated=0")
+        self.assertTrue(gw.process_next())
+        notes = [t for t in _data_texts(self.sim.sent).values()
+                 if "could not reach Muse" in t]
+        self.assertEqual(len(notes), 1)
+
+    def test_retry_delay_caps(self):
+        self.assertEqual(store_mod.retry_delay(1), 30)
+        self.assertEqual(store_mod.retry_delay(2), 60)
+        self.assertEqual(store_mod.retry_delay(50), store_mod.RETRY_MAX_S)
+
+    # 4. the mesh keeps working while Muse is thinking
+    def test_mesh_acks_while_muse_blocks(self):
+        muse = _BlockingMuse()
+        gw = self.gw(muse)
+        self.inject(gw, "first")
+        gw.run_once()                              # Muse leg starts
+        self.assertEqual(muse.prompts, ["first"])
+        mid2 = self.inject(gw, "second", counter=2)
+        self.assertIn(framing.ack_frame(mid2), [f for _, f in self.sim.sent])
+        gw.run_once()                              # still one at a time
+        self.assertEqual(muse.prompts, ["first"])
+        muse.release.set()
+        self.assertTrue(gw.collect_result(timeout=5))
+        self.assertIn("late answer", _data_texts(self.sim.sent).values())
+
+    # 5. resend, expiry, NACK both ways
+    def test_unacked_reply_resent_then_expires(self):
+        gw = self.gw(MockMuseClient("r"), max_reply_sends=3)
+        self.inject(gw, "q")
+        gw.process_next()
+        for _ in range(5):
+            gw.resend_pending_replies(min_age=0)
+        replies = [f for _, f in self.sim.sent if f.endswith("|r")]
+        self.assertEqual(len(replies), 3)
+        self.assertEqual(gw.store.pending_replies(), [])
+
+    def test_ack_clears_and_stops_resend(self):
+        gw = self.gw(MockMuseClient("r"))
+        self.inject(gw, "q")
+        gw.process_next()
+        out_id = gw.store.pending_replies()[0][0]
+        self.sim.inject("!ok", framing.ack_frame(out_id))
+        gw.poll_transports()
+        self.assertEqual(gw.store.pending_replies(), [])
+
+    def test_handheld_nack_resends_only_missing_parts(self):
+        gw = self.gw(MockMuseClient("z" * 300))
+        self.inject(gw, "q")
+        gw.process_next()
+        out_id = gw.store.pending_replies()[0][0]
+        before = len(self.sim.sent)
+        self.sim.inject("!ok", f"N1|{out_id}|2")
+        gw.poll_transports()
+        resent = [f for _, f in self.sim.sent[before:]]
+        self.assertEqual(len(resent), 1)
+        self.assertTrue(resent[0].startswith(f"C1|{out_id}|2/"))
+
+    def test_gateway_nacks_stalled_prompt(self):
+        gw = self.gw(MockMuseClient("r"), nack_quiet_s=0)
+        frames = framing.chunk_message("abc123", "p" * 300)
+        self.sim.inject("!ok", frames[0])
+        gw.poll_transports()
+        gw.nack_stalled()
+        nacks = [f for _, f in self.sim.sent if f.startswith("N1|")]
+        self.assertEqual(nacks, ["N1|abc123|2,3"])
+        gw.nack_stalled()                          # not repeated
+        self.assertEqual(
+            len([f for _, f in self.sim.sent if f.startswith("N1|")]), 1)
+
+    # 6. byte budget
+    def test_frames_fit_utf8_budget(self):
+        text = "Grüße — „Anführung“ and emoji 🚀 " * 30
+        frames = framing.chunk_message("abc123", text)
+        self.assertTrue(all(len(f.encode()) <= framing.MAX_FRAME_BYTES
+                            for f in frames))
+        r = framing.Reassembler()
+        out = None
+        for f in frames:
+            out, _ = r.feed("s", f)
+        self.assertEqual(out, text)
+
+    # 7. the cut reply is at most 4 frames, note included
+    def test_cut_reply_fits_four_frames(self):
+        from gateway.daemon import CUT_NOTE, REPLY_MAX_FRAMES
+        for n, body in enumerate(("y" * 5000, "— “ü” " * 500)):
+            self.path = os.path.join(self.tmp, f"cut{n}.db")
+            gw = self.gw(MockMuseClient(body))
+            self.sim.sent.clear()
+            self.inject(gw, "q", counter=len(body))
+            gw.process_next()
+            out_id = gw.store.pending_replies()[0][0]
+            frames = [f for _, f in self.sim.sent
+                      if f.startswith(f"C1|{out_id}|")]
+            self.assertLessEqual(len(frames), REPLY_MAX_FRAMES)
+            self.assertTrue(_data_texts(self.sim.sent)[out_id]
+                            .endswith(CUT_NOTE))
+
+    def test_short_reply_not_cut(self):
+        self.assertEqual(framing.fit_frames("hi", 4, " [cut]"), "hi")
+
+
+if __name__ == "__main__":
+    unittest.main()

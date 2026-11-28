@@ -14,6 +14,8 @@ read 2026-11-28):
     exit 1: 'Not delivered' (safe to retry) or, when the service reports
             sent == 'unknown', 'May not have been delivered' on stderr
             (never auto-retry: it may have gone through).
+  CLI could not start: 'failed' (nothing was sent).
+  CLI hung past wait+60 s: 'unknown' (it may have been sent).
 
 One waiting request per chat at a time, so the daemon serializes prompts
 through a single queue for its dedicated mesh session.
@@ -38,12 +40,21 @@ class SubprocessMuseClient:
         self.binary = binary
 
     def ask(self, prompt: str) -> MuseResult:
-        proc = subprocess.run(
-            [self.binary, "send-user-msg", "-",
-             "--session-id", self.session_id,
-             "--wait", str(self.wait_s)],
-            input=prompt, capture_output=True, text=True,
-            timeout=self.wait_s + 60)
+        try:
+            proc = subprocess.run(
+                [self.binary, "send-user-msg", "-",
+                 "--session-id", self.session_id,
+                 "--wait", str(self.wait_s)],
+                input=prompt, capture_output=True, text=True,
+                timeout=self.wait_s + 60)
+        except OSError:
+            # The CLI never started (missing binary, bad permissions):
+            # nothing reached Muse, so a retry is safe.
+            return MuseResult("failed")
+        except subprocess.TimeoutExpired:
+            # The CLI hung past its own socket timeout. The prompt may
+            # well be in Muse already: never retry.
+            return MuseResult("unknown")
         if proc.returncode == 0:
             return MuseResult("ok", proc.stdout.strip())
         if proc.returncode == 3:

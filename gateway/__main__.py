@@ -29,6 +29,7 @@ import argparse
 import json
 import sys
 import time
+import traceback
 
 from .daemon import Gateway
 from .muse_client import SubprocessMuseClient
@@ -90,7 +91,8 @@ def parse_args(argv=None):
 
 def main():
     path, selected = parse_args()
-    cfg = json.load(open(path))
+    with open(path) as fh:
+        cfg = json.load(fh)
     try:
         names = enabled_transports(cfg, selected)
     except ValueError as exc:
@@ -105,9 +107,15 @@ def main():
                  SubprocessMuseClient(cfg.get("session_id", "lora-mesh"),
                                        cfg.get("wait_s", 600)),
                  transports, allowlist=allow)
-    print(f"gateway up: transports={list(transports)} allowlist={len(allow)}")
+    print(f"gateway up: transports={list(transports)} allowlist={len(allow)}",
+          flush=True)
     while True:
-        gw.run_once()
+        try:
+            gw.run_once()
+        except Exception:
+            # Keep the loop alive: state is in SQLite, and a bug in one
+            # pass should not drop the mesh until someone restarts it.
+            traceback.print_exc()
         time.sleep(1.0)
 
 
