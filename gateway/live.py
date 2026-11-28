@@ -21,8 +21,10 @@ Scenarios:
             duplicated; reassembled, ACKed, answered, reply ACK clears
             the outbox. A second prompt sent while Muse is still
             thinking is ACKed at once, then answered in turn.
-  cap       a long reply full of multibyte characters: at most 4 frames,
-            each within the byte budget, ending in the cut note.
+  cap       a long reply full of multibyte characters: within the frame
+            cap, each frame within the byte budget, ending in the cut
+            note.
+Replies go through the paced outbound queue (0.5 s between frames).
   restart   the daemon dies mid request; the next one marks the prompt
             unknown, tells the handheld, and never asks Muse again.
   outage    Muse unreachable: the prompt fails, backs off, the handheld
@@ -142,12 +144,15 @@ def pump(gw, hand, until, timeout):
     return False
 
 
+PACING_S = 0.5      # set by run(); frames go through the paced queue
+
+
 def _setup(make_muse, tmp, name):
     sim = SimulatedTransport()
     muse = Switchable(make_muse())
     path = os.path.join(tmp, f"{name}.db")
     gw = Gateway(Store(path), muse, {"sim": sim}, allowlist={NODE},
-                 min_interval_s=0)
+                 min_interval_s=0, reply_pacing_s=PACING_S)
     return sim, muse, gw, path, Handheld(sim)
 
 
@@ -208,7 +213,8 @@ def scenario_restart(make_muse, tmp, timeout):
     # which is what a real crash after the hand-off looks like to Muse.
     asked = MockMuseClient()
     gw2 = Gateway(Store(path), Switchable(asked), {"sim": sim},
-                  allowlist={NODE}, min_interval_s=0)
+                  allowlist={NODE}, min_interval_s=0,
+                  reply_pacing_s=PACING_S)
     hand.read()
     row = gw2.store.get(NODE, msgid)
     c.expect(row and row[1] == store_mod.UNKNOWN,
@@ -248,7 +254,9 @@ def scenario_outage(make_muse, tmp, timeout):
 SCENARIOS = [scenario_turn, scenario_cap, scenario_restart, scenario_outage]
 
 
-def run(make_muse, timeout: float, out=print) -> bool:
+def run(make_muse, timeout: float, out=print, pacing_s: float = 0.5) -> bool:
+    global PACING_S
+    PACING_S = pacing_s
     tmp = tempfile.mkdtemp(prefix="muse-lora-live-")
     ok = True
     for scenario in SCENARIOS:
@@ -272,4 +280,4 @@ def main_live(session_id: str, wait_s: int) -> int:
 
 
 def main_mock() -> int:
-    return 0 if run(LongMockMuse, timeout=10) else 1
+    return 0 if run(LongMockMuse, timeout=10, pacing_s=0.05) else 1

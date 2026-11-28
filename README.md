@@ -22,7 +22,7 @@ Muse does not consume MQTT.
 
 ## What is built
 
-Pure stdlib Python for the core. 40 unit tests pass. The end to end
+Pure stdlib Python for the core. 56 unit tests pass. The end to end
 simulation passes: `python3 -m gateway.simulate`.
 
 Live test, no radios needed: the real daemon loop and the real Muse
@@ -63,15 +63,26 @@ notice. `--live-mock` runs the same scenarios against a mock Muse.
   Contract verified against the SDK source on 2026-11-28.
 - Daemon (`gateway/daemon.py`). Allowlist, rate limit, one Muse turn
   at a time on a worker thread, so the mesh keeps ACKing while Muse
-  thinks. Replies are sanitized to plain text (markdown and reasoning
-  blocks stripped), then capped at `reply_max_frames` frames (default
-  8, about 1000 characters) with a `[cut]` note; a cut ends at a
-  sentence boundary when one is in range, and frames are paced by
-  `reply_pacing_s` (default 2 seconds). Every prompt carries a hint
-  asking Muse to answer under 1000 characters, so most replies fit
-  whole instead of being cut; the hint is a soft layer only, the frame
-  cap is the hard bound. Set `reply_hint` to "" in the config to
-  disable it. Status notices to the handheld.
+  thinks. Status notices to the handheld.
+  - Reply shaping. Every reply is reduced to plain text before
+    framing: reasoning blocks, code fences, emphasis, headings, table
+    borders and quote markers go. Line breaks, indentation, link URLs
+    and shell pipes stay, because they carry meaning.
+  - Reply cap: `reply_max_frames` frames (default 4, 1 to 16). A
+    longer reply is cut with a `[cut]` note, at a sentence or line
+    end when one is in the last 40 percent. Each frame costs airtime
+    on every relay hop, and an unACKed reply goes out whole up to 4
+    times, so raise the cap with care.
+  - Pacing: `reply_pacing_s` seconds between frames on a transport
+    (default 2 in the config). Frames wait in a queue that the run
+    loop drains; the loop never sleeps for pacing. ACKs and NACKs skip
+    the queue.
+  - Length hint: every prompt starts with a line asking Muse for a
+    plain reply under N characters, N worked out from the frame cap
+    with headroom for multibyte text (350 at 4 frames, 750 at 8). It
+    is a soft layer only; the cap is the hard bound. The hint is part
+    of the message, so it shows in the Muse chat. `reply_hint` in the
+    config replaces it (`{chars}` is filled in) or turns it off ("").
   - Exactly once to Muse. A prompt is marked `sending` before the
     hand-off. After a crash or restart it becomes `unknown`, the
     handheld is told, and it is never asked again.

@@ -14,8 +14,7 @@
   "!abcd1234": "<that node's public key hex, optional but recommended>"
  },
  "meshtastic_require_pki": true,
- "reply_hint": "[Via LoRa mesh: keep the reply under 1000 characters. Longer replies are cut off.]",
- "reply_max_frames": 8,
+ "reply_max_frames": 4,
  "reply_pacing_s": 2.0,
  "session_id": "<a UUID: cat /proc/sys/kernel/random/uuid>",
  "wait_s": 600

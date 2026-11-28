@@ -71,6 +71,11 @@ def chunk_message(msgid: str, text: str) -> list[str]:
     return frames
 
 
+def frame_payload_bytes() -> int:
+    """Payload bytes in one frame, for a gateway (6 char) msgid."""
+    return _payload_budget("000000")
+
+
 def frame_count(text: str) -> int:
     return len(_split_utf8(text, _payload_budget("000000")))
 
@@ -92,40 +97,64 @@ def fit_frames(text: str, max_frames: int, note: str) -> str:
     cut = lo
     floor = int(lo * 0.6)
     for i in range(lo - 1, floor, -1):
-        if text[i] in ".!?" and (i + 1 == len(text) or text[i + 1] == " "):
+        if text[i] == "\n":
+            cut = i
+            break
+        if text[i] in ".!?" and (i + 1 == len(text) or text[i + 1] in " \n"):
             cut = i + 1
             break
     return text[:cut].rstrip() + note
 
 
-_THINK_RE = None
+_THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
+_FENCE_RE = re.compile(r"^[ \t]*```.*$", re.M)
+_AUTOLINK_RE = re.compile(r"<(https?://[^>\s]+)>")
+_LINK_RE = re.compile(r"\[([^\]\n]+)\]\(([^)\s]+)[^)\n]*\)")
+_TABLE_RULE_RE = re.compile(r"[ \t]*\|?[ \t:|-]*-[ \t:|-]*\|?[ \t]*")
+_HR_RE = re.compile(r"[ \t]*([-*_])([ \t]*\1){2,}[ \t]*")
+
+
+def _plain_link(m) -> str:
+    label, url = m.group(1).strip(), m.group(2)
+    return url if label == url else f"{label} ({url})"
 
 
 def sanitize_reply(text: str) -> str:
     """Reduce a Muse reply to plain mesh text, deterministically.
 
-    Strips reasoning blocks and markdown (fences, emphasis, headings,
-    tables, links, quotes) and collapses whitespace, so the frame
-    budget is spent on words, not formatting. Pure text processing:
-    no model is involved and the output is fully predictable.
+    Strips reasoning blocks and markdown formatting (fences, emphasis,
+    headings, table borders, quote markers, horizontal rules), so the
+    frame budget is spent on words, not formatting. What carries
+    meaning stays: line breaks (one byte each; joining lines changes
+    what code and commands mean), indentation, link URLs, and `|`
+    outside tables, so shell pipes survive. No model is involved.
     """
-    import re as _re
-    text = _re.sub(r"<think>.*?</think>", "", text, flags=_re.S | _re.I)
-    text = _re.sub(r"```[^\n]*\n?", "", text)          # code fences
-    text = _re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)  # links
+    text = _THINK_RE.sub("", text)
+    text = _FENCE_RE.sub("", text)            # fence lines; code is kept
+    text = _AUTOLINK_RE.sub(r"\1", text)
+    text = _LINK_RE.sub(_plain_link, text)
     lines = []
     for line in text.splitlines():
-        line = _re.sub(r"^\s{0,3}#{1,6}\s+", "", line)  # headings
-        line = _re.sub(r"^\s*>\s?", "", line)          # blockquotes
-        if _re.fullmatch(r"[\s|:\-]+", line or " "):   # table rule row
+        if _HR_RE.fullmatch(line):
             continue
-        line = line.replace("|", " ")                  # table cells
+        if "|" in line and _TABLE_RULE_RE.fullmatch(line):
+            continue                          # table rule row
+        line = re.sub(r"^\s{0,3}#{1,6}\s+", "", line)    # headings
+        line = re.sub(r"^\s*>\s?", "", line)             # blockquotes
+        if line.lstrip().startswith("|"):     # table row: cells to spaces
+            line = " ".join(c.strip() for c in line.strip().strip("|")
+                            .split("|"))
+        lead = line[:len(line) - len(line.lstrip())].replace("\t", "  ")
+        line = lead + re.sub(r"[ \t]+", " ", line.lstrip()).rstrip()
         lines.append(line)
-    text = " ".join(lines)
+    text = "\n".join(lines)
+    text = re.sub(r"\n\s*\n+", "\n", text)   # blank lines: one break
     text = text.replace("`", "")
-    text = _re.sub(r"(\*\*|__)(.*?)\1", r"\2", text)  # bold
-    text = _re.sub(r"(?<!\w)(\*|_)([^*_]+)\1(?!\w)", r"\2", text)
-    text = _re.sub(r"\s+", " ", text)
+    # Emphasis has no space just inside its markers, which is what
+    # keeps arithmetic like 2 * 3 * 4 intact.
+    text = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"\2", text)  # bold
+    text = re.sub(r"(?<!\w)([*_])(?=\S)([^*_\n]+?)(?<=\S)\1(?!\w)",
+                  r"\2", text)                                 # italic
     return text.strip()
 
 

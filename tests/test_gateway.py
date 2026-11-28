@@ -9,7 +9,9 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from gateway import framing, store as store_mod  # noqa: E402
-from gateway.daemon import DEFAULT_REPLY_HINT, Gateway  # noqa: E402
+from gateway.daemon import REPLY_MAX_FRAMES, Gateway, render_hint  # noqa: E402
+
+HINT = render_hint(None, REPLY_MAX_FRAMES)
 from gateway.muse_client import MockMuseClient  # noqa: E402
 from gateway.transports import SimulatedTransport  # noqa: E402
 
@@ -67,7 +69,7 @@ class GatewayTests(unittest.TestCase):
         mid = self.send_prompt("!ok", "question?")
         self.assertTrue(self.gw.process_next())
         self.assertEqual(self.muse.prompts,
-                         [DEFAULT_REPLY_HINT + "\n\nquestion?"])
+                         [HINT + "\n\nquestion?"])
         row = self.store.get("!ok", mid)
         self.assertEqual(row[2], "short answer")
 
@@ -376,12 +378,12 @@ class ReviewFixTests(unittest.TestCase):
         self.inject(gw, "first")
         gw.run_once()                              # Muse leg starts
         self.assertEqual(muse.prompts,
-                         [DEFAULT_REPLY_HINT + "\n\nfirst"])
+                         [HINT + "\n\nfirst"])
         mid2 = self.inject(gw, "second", counter=2)
         self.assertIn(framing.ack_frame(mid2), [f for _, f in self.sim.sent])
         gw.run_once()                              # still one at a time
         self.assertEqual(muse.prompts,
-                         [DEFAULT_REPLY_HINT + "\n\nfirst"])
+                         [HINT + "\n\nfirst"])
         muse.release.set()
         self.assertTrue(gw.collect_result(timeout=5))
         self.assertIn("late answer", _data_texts(self.sim.sent).values())
@@ -467,7 +469,8 @@ class LiveHarnessTests(unittest.TestCase):
         from gateway import live
         lines = []
         self.assertTrue(live.run(live.LongMockMuse, timeout=10,
-                                 out=lines.append), "\n".join(lines))
+                                 out=lines.append, pacing_s=0.05),
+                        "\n".join(lines))
 
     def test_live_rejects_bad_session_id(self):
         from gateway.simulate import cli
@@ -507,12 +510,16 @@ class ReplyHintTests(unittest.TestCase):
         gw.poll_transports()
         self.assertTrue(gw.process_next())
 
-    def test_hint_prepended_by_default(self):
+    def test_default_hint_follows_the_frame_cap(self):
+        from gateway.daemon import hint_chars
+        self.assertEqual(hint_chars(4), 350)
+        self.assertEqual(hint_chars(8), 750)
         gw = Gateway(self.store, self.muse, {"sim": self.sim},
                      allowlist={"!ok"}, min_interval_s=0)
         self._run_one(gw)
-        self.assertEqual(self.muse.prompts,
-                         [DEFAULT_REPLY_HINT + "\n\nquestion?"])
+        hint, _, prompt = self.muse.prompts[0].partition("\n\n")
+        self.assertIn("under 350 characters", hint)
+        self.assertEqual(prompt, "question?")
 
     def test_hint_disabled_with_empty_string(self):
         gw = Gateway(self.store, self.muse, {"sim": self.sim},
@@ -520,12 +527,53 @@ class ReplyHintTests(unittest.TestCase):
         self._run_one(gw)
         self.assertEqual(self.muse.prompts, ["question?"])
 
-    def test_hint_fits_the_frame_budget_it_claims(self):
-        # The hint promises replies under 500 characters fit. A reply of
-        # exactly that size must survive fit_frames uncut.
-        reply = "x" * 500
-        self.assertEqual(
-            framing.fit_frames(reply, 4, " [cut]"), reply)
+    def test_custom_hint_gets_chars_filled_in(self):
+        gw = Gateway(self.store, self.muse, {"sim": self.sim},
+                     allowlist={"!ok"}, min_interval_s=0,
+                     reply_hint="max {chars}", reply_max_frames=8)
+        self._run_one(gw)
+        self.assertTrue(self.muse.prompts[0].startswith("max 750\n\n"))
+
+    def test_promised_length_fits_uncut_even_multibyte(self):
+        # A reply as long as the hint allows, in German with dashes and
+        # curly quotes, must fit the cap without a cut.
+        from gateway.daemon import CUT_NOTE, hint_chars
+        for frames in (2, 4, 8, 16):
+            n = hint_chars(frames)
+            reply = ("Grüße aus dem Netz — „Prüfung“ läuft. " * 50)[:n]
+            self.assertEqual(
+                framing.fit_frames(reply, frames, CUT_NOTE), reply, frames)
+
+
+class SanitizeTests(unittest.TestCase):
+    def s(self, text):
+        return framing.sanitize_reply(text)
+
+    def test_strips_markdown_and_think(self):
+        raw = ("<think>secret plan</think># Title\n\n"
+               "**Bold** and *it* with `code`\n\n"
+               "| a | b |\n|---|---|\n| 1 | 2 |\n\n> quoted\n\n---")
+        self.assertEqual(self.s(raw),
+                         "Title\nBold and it with code\na b\n1 2\nquoted")
+
+    def test_keeps_line_breaks_in_code(self):
+        raw = "Run:\n```sh\ncd /opt\nls -la\n```"
+        self.assertEqual(self.s(raw), "Run:\ncd /opt\nls -la")
+
+    def test_keeps_shell_pipes_and_indentation(self):
+        raw = "```\nps aux | grep gw\n  indented: yes\n```"
+        self.assertEqual(self.s(raw), "ps aux | grep gw\n  indented: yes")
+
+    def test_keeps_link_urls(self):
+        self.assertEqual(self.s("[the docs](https://x.example/d)"),
+                         "the docs (https://x.example/d)")
+        self.assertEqual(self.s("<https://x.example>"), "https://x.example")
+        self.assertEqual(self.s("[https://x.example](https://x.example)"),
+                         "https://x.example")
+
+    def test_keeps_arithmetic_and_identifiers(self):
+        raw = "2 * 3 * 4 and snake_case_name and a*b*c"
+        self.assertEqual(self.s(raw), raw)
 
 
 class ReplyShapingTests(unittest.TestCase):
@@ -540,26 +588,13 @@ class ReplyShapingTests(unittest.TestCase):
                        allowlist={"!ok"}, min_interval_s=0,
                        reply_hint="", **kw)
 
-    def _ask(self, gw, text="q"):
-        mid = framing.new_msgid("!ok", text, 1)
+    def _ask(self, gw, text="q", counter=1):
+        mid = framing.new_msgid("!ok", text, counter)
         for f in framing.chunk_message(mid, text):
             self.sim.inject("!ok", f)
         gw.poll_transports()
         self.assertTrue(gw.process_next())
-        return [f for _, f in self.sim.sent if f.startswith("C1|")]
-
-    def test_sanitize_strips_markdown_and_think(self):
-        raw = ("<think>secret plan</think># Title\n\n"
-               "**Bold** and [a link](https://x.example) with `code`\n\n"
-               "| a | b |\n|---|---|\n| 1 | 2 |\n\n> quoted")
-        out = framing.sanitize_reply(raw)
-        self.assertNotIn("secret plan", out)
-        self.assertNotIn("**", out)
-        self.assertNotIn("https://x.example", out)
-        self.assertNotIn("|", out)
-        self.assertIn("Bold and a link with code", out)
-        self.assertIn("1 2", out)
-        self.assertIn("quoted", out)
+        return mid
 
     def test_fit_frames_prefers_sentence_boundary(self):
         text = "First sentence is here. " * 60
@@ -567,21 +602,60 @@ class ReplyShapingTests(unittest.TestCase):
         self.assertLessEqual(framing.frame_count(out), 4)
         self.assertTrue(out.endswith("here. [cut]"), out[-30:])
 
+    def test_fit_frames_prefers_line_end(self):
+        text = "\n".join(f"line {i} with some words in it" for i in range(80))
+        out = framing.fit_frames(text, 2, " [cut]")
+        self.assertRegex(out, r"in it \[cut\]$")
+
+    def test_default_cap_is_four_frames(self):
+        from gateway.daemon import REPLY_MAX_FRAMES
+        self.assertEqual(REPLY_MAX_FRAMES, 4)
+
     def test_gateway_reply_budget_configurable(self):
         gw = self._gw(reply_max_frames=2)
         self.muse.reply = "word " * 400
-        frames = self._ask(gw)
-        reply_frames = [f for f in frames if "word" in f]
+        self._ask(gw)
+        reply_frames = [f for _, f in self.sim.sent
+                        if f.startswith("C1|") and "word" in f]
         self.assertLessEqual(len(reply_frames), 2)
 
+    def test_pacing_never_blocks_the_loop(self):
+        gw = self._gw(reply_max_frames=8, reply_pacing_s=0.2)
+        self.muse.reply = "x" * 900
+        start = time.monotonic()
+        self._ask(gw)
+        self.assertLess(time.monotonic() - start, 0.15)
+        self.assertGreater(gw.outbound_pending(), 0)
+        # An ACK for a new prompt jumps the paced queue.
+        mid2 = self._ask(gw, "second", counter=2)
+        self.assertIn(framing.ack_frame(mid2), [f for _, f in self.sim.sent])
+
     def test_pacing_spaces_out_frames(self):
-        import time as _t
         gw = self._gw(reply_max_frames=8, reply_pacing_s=0.05)
+        sent_at = []
+        orig = self.sim.send_text
+        self.sim.send_text = lambda d, t: (sent_at.append(time.monotonic()),
+                                           orig(d, t))
         self.muse.reply = "x" * 500
-        start = _t.monotonic()
-        frames = self._ask(gw)
-        self.assertGreater(len(frames), 2)
-        self.assertGreaterEqual(_t.monotonic() - start, 0.1)
+        self._ask(gw)
+        deadline = time.monotonic() + 5
+        while gw.outbound_pending() and time.monotonic() < deadline:
+            gw.flush_outbound()
+            time.sleep(0.01)
+        self.assertEqual(gw.outbound_pending(), 0)
+        data = len([f for _, f in self.sim.sent if f.startswith("C1|")])
+        self.assertGreater(data, 3)
+        gaps = [b - a for a, b in zip(sent_at, sent_at[1:])]
+        # Every frame after the first waited about the pacing interval.
+        self.assertGreaterEqual(min(gaps[-3:]), 0.045)
+
+    def test_no_duplicate_resend_while_still_queued(self):
+        gw = self._gw(reply_max_frames=8, reply_pacing_s=10)
+        self.muse.reply = "x" * 500
+        self._ask(gw)
+        before = gw.outbound_pending()
+        gw.resend_pending_replies(min_age=0)
+        self.assertEqual(gw.outbound_pending(), before)
 
 
 if __name__ == "__main__":

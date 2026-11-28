@@ -38,8 +38,9 @@ def main():
         "be split across several LoRa frames, reassembled at the handheld, "
         "and acknowledged before the gateway clears it from the outbox. "
         "Nothing here used a radio, a network, or a real Muse session."))
+    # No length hint: this checks that the prompt arrives byte for byte.
     gw = Gateway(store, muse, {"sim": sim}, allowlist={HANDHELD},
-                 min_interval_s=0)
+                 min_interval_s=0, reply_hint="")
 
     prompt = ("What is the capital of France, and name one museum there? "
               "This prompt is deliberately padded out with extra words so "
