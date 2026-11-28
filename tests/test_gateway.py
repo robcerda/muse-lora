@@ -473,3 +473,22 @@ class LiveHarnessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MeshtasticSenderFailClosedTests(unittest.TestCase):
+    # Packet shape captured from the real meshtastic Python library:
+    # camelCase fields, public key base64 encoded.
+    CAPTURED = {"fromId": "!22222222", "toId": "!11111111",
+                "pkiEncrypted": True,
+                "publicKey": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="}
+
+    def test_unknown_own_id_drops_everything(self):
+        from gateway.transports import meshtastic_sender
+        self.assertIsNone(meshtastic_sender(self.CAPTURED, None))
+        self.assertIsNone(meshtastic_sender(
+            dict(self.CAPTURED, toId="^all"), None))
+
+    def test_captured_camelcase_packet_accepted(self):
+        from gateway.transports import meshtastic_sender
+        self.assertEqual(
+            meshtastic_sender(self.CAPTURED, "!11111111"), "!22222222")
