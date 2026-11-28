@@ -2,7 +2,9 @@
 # Copyright (C) 2026 Rob Cerda
 """Run the gateway daemon.
 
-Config (JSON, path from argv[1] or ./gateway-config.json):
+Usage: python3 -m gateway [config.json] [--meshtastic] [--meshcore]
+
+Config (JSON, path from the positional arg or ./gateway-config.json):
 {
   "db": "/var/lib/lora-gateway/gw.db",
   "session_id": "lora-mesh",
@@ -12,11 +14,18 @@ Config (JSON, path from argv[1] or ./gateway-config.json):
   "meshcore_port": "/dev/ttyUSB1"
 }
 
+Which transports run:
+- No flags: every transport that has a port in the config runs.
+- --meshtastic and/or --meshcore: only the named transports run, even
+  if the config has ports for both. Selecting a transport whose port
+  is missing from the config is an error, not a silent skip.
+
 The musegadget service must already be running and paired on this host;
 this daemon is an unprivileged local client of it.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import time
@@ -26,20 +35,69 @@ from .muse_client import SubprocessMuseClient
 from .store import Store
 from .transports import MeshtasticTransport, MeshCoreTransport
 
+TRANSPORTS = ("meshtastic", "meshcore")
 
-def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else "gateway-config.json"
-    cfg = json.load(open(path))
+
+def enabled_transports(cfg: dict, selected: set[str] | None) -> list[str]:
+    """Resolve which transports to start.
+
+    selected=None means no CLI flags were given: run whatever the
+    config has ports for. Otherwise run exactly the selected set, and
+    raise ValueError if a selected transport has no configured port.
+    """
+    configured = [name for name in TRANSPORTS if cfg.get(f"{name}_port")]
+    if selected is None:
+        return configured
+    missing = [name for name in selected if name not in configured]
+    if missing:
+        raise ValueError(
+            f"selected transport(s) {missing} have no port in the config")
+    return [name for name in TRANSPORTS if name in selected]
+
+
+def build_transports(cfg: dict, names: list[str]):
     transports = {}
     allow: set[str] = set()
-    if cfg.get("meshtastic_port"):
-        transports["meshtastic"] = MeshtasticTransport(cfg["meshtastic_port"])
-        allow.update(cfg["allowlist"].get("meshtastic", []))
-    if cfg.get("meshcore_port"):
-        mc = MeshCoreTransport(cfg["meshcore_port"])
-        mc.start_sync()
-        transports["meshcore"] = mc
-        allow.update(cfg["allowlist"].get("meshcore", []))
+    for name in names:
+        port = cfg[f"{name}_port"]
+        if name == "meshtastic":
+            transports[name] = MeshtasticTransport(port)
+        else:
+            mc = MeshCoreTransport(port)
+            mc.start_sync()
+            transports[name] = mc
+        allow.update(cfg.get("allowlist", {}).get(name, []))
+    return transports, allow
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(
+        prog="gateway",
+        description="LoRa to Muse gateway daemon")
+    p.add_argument("config", nargs="?", default="gateway-config.json",
+                   help="path to the JSON config (default: gateway-config.json)")
+    p.add_argument("--meshtastic", action="store_true",
+                   help="run the Meshtastic transport (only)")
+    p.add_argument("--meshcore", action="store_true",
+                   help="run the MeshCore transport (only)")
+    args = p.parse_args(argv)
+    selected = {name for name in TRANSPORTS if getattr(args, name)} or None
+    return args.config, selected
+
+
+def main():
+    path, selected = parse_args()
+    cfg = json.load(open(path))
+    try:
+        names = enabled_transports(cfg, selected)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not names:
+        print("error: no transports enabled (config has no ports, "
+              "or the flags selected none)", file=sys.stderr)
+        return 2
+    transports, allow = build_transports(cfg, names)
     gw = Gateway(Store(cfg["db"]),
                  SubprocessMuseClient(cfg.get("session_id", "lora-mesh"),
                                        cfg.get("wait_s", 600)),
@@ -51,4 +109,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
