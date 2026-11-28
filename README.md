@@ -22,8 +22,23 @@ Muse does not consume MQTT.
 
 ## What is built
 
-Pure stdlib Python for the core. 35 unit tests pass. The end to end
+Pure stdlib Python for the core. 38 unit tests pass. The end to end
 simulation passes: `python3 -m gateway.simulate`.
+
+Live test, no radios needed: the real daemon loop and the real Muse
+leg, with only the mesh simulated (`gateway/live.py`). Run it on the
+gateway host, as the gateway's account, into a side chat of its own:
+
+```
+sudo -u lora-gw .venv/bin/python -m gateway.simulate \
+    --live "$(cat /proc/sys/kernel/random/uuid)"
+```
+
+It sends about five prompts tagged `[muse-lora live test]` and checks
+four things: a lossy two frame turn with a second prompt ACKed while
+Muse is busy, the 4 frame cap on a long multibyte reply, restart
+recovery without a second ask, and an outage with backoff and a single
+notice. `--live-mock` runs the same scenarios against a mock Muse.
 
 - Framing (`gateway/framing.py`). One protocol above both meshes.
   Format `C1|<msgid>|<part>/<total>|<chunk>`, at most 150 UTF-8 bytes
@@ -36,7 +51,10 @@ simulation passes: `python3 -m gateway.simulate`.
   prompt, the reply reaching the handheld. None implies the others.
   Each is tracked separately, across restarts.
 - Muse leg (`gateway/muse_client.py`). Wraps the Gadget CLI:
-  `musegadget send-user-msg - --session-id lora-mesh --wait 600`.
+  `musegadget send-user-msg - --session-id <uuid> --wait 600`.
+  The session ID must be a UUID; Muse rejects anything else with HTTP
+  400. A new UUID starts a side chat for mesh prompts. The daemon
+  refuses to start without a valid one.
   Exit 0: reply text. Exit 3: prompt delivered, no answer yet; never
   retried. Exit 1 with "May not have been delivered": delivery
   unknown; never retried. Other exit 1: not delivered; safe to retry.
@@ -114,9 +132,12 @@ reassembled, and cleared on ACK.
    because the checkout is owned by root and git checks the sudo user.
 
    Check the Muse leg once paired, as the gateway will run it:
-   `echo hi | sudo -u lora-gw musegadget send-user-msg - --session-id lora-mesh --wait 120`.
+   `echo hi | sudo -u lora-gw musegadget send-user-msg - --session-id <uuid> --wait 120`,
+   with the UUID you will put in the config as `session_id`. Make one
+   with `cat /proc/sys/kernel/random/uuid`.
 4. Config. Copy `/etc/muse-lora/gateway-config.json.example` to
-   `/etc/muse-lora/gateway-config.json` (root:lora-gw, mode 0640). Use
+   `/etc/muse-lora/gateway-config.json` (root:lora-gw, mode 0640). Set
+   `session_id` to the UUID from step 3. Use
    `/dev/serial/by-id/` paths for the ports and add your node IDs to
    the allowlist. An empty allowlist accepts nobody. The database
    lives in `/var/lib/lora-gateway`, created by systemd.

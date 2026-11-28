@@ -17,12 +17,17 @@ read 2026-11-28):
   CLI could not start: 'failed' (nothing was sent).
   CLI hung past wait+60 s: 'unknown' (it may have been sent).
 
+  --session-id must be a UUID. Muse answers anything else with HTTP 400
+  and the CLI exits 1 'Not delivered' (seen live 2026-11-28). A UUID Muse
+  has not seen yet starts a new side chat; reusing it stays in that chat.
+
 One waiting request per chat at a time, so the daemon serializes prompts
 through a single queue for its dedicated mesh session.
 """
 from __future__ import annotations
 
 import subprocess
+import uuid
 from dataclasses import dataclass
 
 
@@ -33,20 +38,26 @@ class MuseResult:
 
 
 class SubprocessMuseClient:
-    def __init__(self, session_id: str = "lora-mesh", wait_s: int = 600,
+    def __init__(self, session_id: str, wait_s: int = 600,
                  binary: str = "musegadget"):
+        try:
+            uuid.UUID(session_id)
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError(
+                f"session_id must be a UUID, got {session_id!r}; make one "
+                "with: cat /proc/sys/kernel/random/uuid") from None
         self.session_id = session_id
         self.wait_s = max(1, min(wait_s, 600))
         self.binary = binary
 
-    def ask(self, prompt: str) -> MuseResult:
+    def ask(self, prompt: str, env: dict | None = None) -> MuseResult:
         try:
             proc = subprocess.run(
                 [self.binary, "send-user-msg", "-",
                  "--session-id", self.session_id,
                  "--wait", str(self.wait_s)],
                 input=prompt, capture_output=True, text=True,
-                timeout=self.wait_s + 60)
+                timeout=self.wait_s + 60, env=env)
         except OSError:
             # The CLI never started (missing binary, bad permissions):
             # nothing reached Muse, so a retry is safe.

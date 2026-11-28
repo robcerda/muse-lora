@@ -12,9 +12,10 @@ antennas fitted before power, two USB data cables.
    token and phone ready; it installs the Muse Gadget SDK and pairs it
    (README, Deploy step 3). Confirm this round trips, as the gateway's
    own account:
-   `echo hi | sudo -u lora-gw musegadget send-user-msg - --session-id lora-mesh --wait 120`.
-   Create the `lora-mesh` chat in the app first. A fast reply on a
-   brand new chat can be missed.
+   `echo hi | sudo -u lora-gw musegadget send-user-msg - --session-id <uuid> --wait 120`.
+   Make the UUID with `cat /proc/sys/kernel/random/uuid`; it must be a
+   UUID, `lora-mesh` gets HTTP 400. The first message creates the side
+   chat. Keep the UUID for the config's `session_id`.
    Pass: reply text in the shell.
 2. Radio A, Meshtastic. The kit ships preflashed. Set region US in the
    Meshtastic app. Write down the node ID and the node public key.

@@ -8,10 +8,16 @@ the gateway dedupes, asks the mock Muse, and chunks a long reply back.
 The handheld reassembles it and ACKs.
 
 Run from the project root:  python3 -m gateway.simulate
+
+With --live <side chat UUID>, runs gateway/live.py instead: the real
+daemon loop against your paired Muse, mesh still simulated. --live-mock
+runs the same scenarios against a mock Muse.
 """
 from __future__ import annotations
 
+import argparse
 import os
+import sys
 import tempfile
 
 from . import framing
@@ -85,5 +91,29 @@ def main():
     print("\nSIMULATION OK: prompt deduped, reply chunked, ACK tracked.")
 
 
-if __name__ == "__main__":
+def cli(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="gateway.simulate")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--live", metavar="UUID",
+                   help="run the live test against your paired Muse, "
+                        "posting into this side chat")
+    g.add_argument("--live-mock", action="store_true",
+                   help="run the live test scenarios against a mock Muse")
+    p.add_argument("--wait", type=int, default=120,
+                   help="seconds to wait for each Muse answer (default 120)")
+    args = p.parse_args(argv)
+    if args.live or args.live_mock:
+        from . import live
+        if args.live_mock:
+            return live.main_mock()
+        try:
+            return live.main_live(args.live, args.wait)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

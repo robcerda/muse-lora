@@ -334,11 +334,18 @@ class ReviewFixTests(unittest.TestCase):
         import subprocess
         from unittest import mock
         from gateway.muse_client import SubprocessMuseClient
-        c = SubprocessMuseClient(binary="/nonexistent/musegadget")
+        sid = "00000000-0000-4000-8000-000000000000"
+        c = SubprocessMuseClient(sid, binary="/nonexistent/musegadget")
         self.assertEqual(c.ask("q").kind, "failed")
         with mock.patch("subprocess.run",
                         side_effect=subprocess.TimeoutExpired("x", 1)):
-            self.assertEqual(SubprocessMuseClient().ask("q").kind, "unknown")
+            self.assertEqual(SubprocessMuseClient(sid).ask("q").kind, "unknown")
+
+    def test_session_id_must_be_uuid(self):
+        from gateway.muse_client import SubprocessMuseClient
+        for bad in ("lora-mesh", "", None):
+            with self.assertRaises(ValueError):
+                SubprocessMuseClient(bad)
 
     # 3. failed prompts back off and notify once
     def test_failed_backs_off_and_notifies_once(self):
@@ -450,6 +457,18 @@ class ReviewFixTests(unittest.TestCase):
 
     def test_short_reply_not_cut(self):
         self.assertEqual(framing.fit_frames("hi", 4, " [cut]"), "hi")
+
+
+class LiveHarnessTests(unittest.TestCase):
+    def test_live_scenarios_pass_against_mock(self):
+        from gateway import live
+        lines = []
+        self.assertTrue(live.run(live.LongMockMuse, timeout=10,
+                                 out=lines.append), "\n".join(lines))
+
+    def test_live_rejects_bad_session_id(self):
+        from gateway.simulate import cli
+        self.assertEqual(cli(["--live", "lora-mesh"]), 2)
 
 
 if __name__ == "__main__":

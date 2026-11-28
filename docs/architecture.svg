@@ -55,7 +55,7 @@
   <rect class="accent" x="150" y="506" width="360" height="72" rx="14"/>
   <text class="t" x="330" y="533" text-anchor="middle">Your Muse agent</text>
   <text class="s" x="330" y="553" text-anchor="middle">Pi is paired as a Muse Gadget, encrypted Noise session</text>
-  <text class="s" x="330" y="568" text-anchor="middle">Mesh prompts land in a dedicated lora-mesh chat</text>
+  <text class="s" x="330" y="568" text-anchor="middle">Mesh prompts land in a dedicated side chat</text>
 
   <text class="s" x="330" y="606" text-anchor="middle">Every arrow is two way. The reply travels the same road backwards, out on the mesh the prompt came in on.</text>
 </svg>

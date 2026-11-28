@@ -7,7 +7,7 @@ Usage: python3 -m gateway [config.json] [--meshtastic] [--meshcore]
 Config (JSON, path from the positional arg or ./gateway-config.json):
 {
   "db": "/var/lib/lora-gateway/gw.db",
-  "session_id": "lora-mesh",
+  "session_id": "<a UUID: the Muse side chat mesh prompts go to>",
   "wait_s": 600,
   "allowlist": {"meshtastic": ["!abcd1234"], "meshcore": ["<pubkey hex>"]},
   "meshtastic_port": "/dev/ttyUSB0",
@@ -102,11 +102,14 @@ def main():
         print("error: no transports enabled (config has no ports, "
               "or the flags selected none)", file=sys.stderr)
         return 2
+    try:
+        muse = SubprocessMuseClient(cfg.get("session_id", ""),
+                                    cfg.get("wait_s", 600))
+    except ValueError as exc:
+        print(f"error: config: {exc}", file=sys.stderr)
+        return 2
     transports, allow = build_transports(cfg, names)
-    gw = Gateway(Store(cfg["db"]),
-                 SubprocessMuseClient(cfg.get("session_id", "lora-mesh"),
-                                       cfg.get("wait_s", 600)),
-                 transports, allowlist=allow)
+    gw = Gateway(Store(cfg["db"]), muse, transports, allowlist=allow)
     print(f"gateway up: transports={list(transports)} allowlist={len(allow)}",
           flush=True)
     while True:
