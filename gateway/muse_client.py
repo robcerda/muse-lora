@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Rob Cerda
+"""The Muse leg: a paired Muse Gadget Linux SDK service on this host.
+
+Verified against the SDK source (linux/src/musegadget/cli.py, main branch,
+read 2026-11-28):
+
+  musegadget send-user-msg - --session-id <id> --wait <SECONDS>
+    message on stdin; --wait is 1..600 s; socket timeout is wait+30.
+    exit 0: reply text on stdout.
+    exit 3: sent, but no answer inside the window, or Muse was still
+            answering ('partial'). The prompt WAS delivered; resending
+            would duplicate it, so the daemon never retries these.
+    exit 1: 'Not delivered' (safe to retry) or, when the service reports
+            sent == 'unknown', 'May not have been delivered' on stderr
+            (never auto-retry: it may have gone through).
+
+One waiting request per chat at a time, so the daemon serializes prompts
+through a single queue for its dedicated mesh session.
+"""
+from __future__ import annotations
+
+import subprocess
+from dataclasses import dataclass
+
+
+@dataclass
+class MuseResult:
+    kind: str          # ok | no_answer | partial | unknown | failed
+    text: str = ""
+
+
+class SubprocessMuseClient:
+    def __init__(self, session_id: str = "lora-mesh", wait_s: int = 600,
+                 binary: str = "musegadget"):
+        self.session_id = session_id
+        self.wait_s = max(1, min(wait_s, 600))
+        self.binary = binary
+
+    def ask(self, prompt: str) -> MuseResult:
+        proc = subprocess.run(
+            [self.binary, "send-user-msg", "-",
+             "--session-id", self.session_id,
+             "--wait", str(self.wait_s)],
+            input=prompt, capture_output=True, text=True,
+            timeout=self.wait_s + 60)
+        if proc.returncode == 0:
+            return MuseResult("ok", proc.stdout.strip())
+        if proc.returncode == 3:
+            if "still answering" in proc.stderr:
+                return MuseResult("partial")
+            return MuseResult("no_answer")
+        if "May not have been delivered" in proc.stderr:
+            return MuseResult("unknown")
+        return MuseResult("failed")
+
+
+class MockMuseClient:
+    """For the simulator and tests: no pairing, no network."""
+
+    def __init__(self, reply: str | None = None):
+        self.reply = reply
+        self.prompts: list[str] = []
+
+    def ask(self, prompt: str) -> MuseResult:
+        self.prompts.append(prompt)
+        text = self.reply if self.reply is not None else (
+            f"Echo from Muse: {prompt}")
+        return MuseResult("ok", text)
