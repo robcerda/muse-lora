@@ -101,6 +101,37 @@ triggers. Neither mesh's encryption has forward secrecy; treat the mesh
 as untrusted transport. Approval-gated actions still stop at the Muse
 app: over LoRa the only honest answer is 'needs approval in the app'.
 
+## Related work
+
+Mesh to LLM bridges are an active niche, and this project is not the
+first of its kind. The ones worth knowing about:
+
+- [MESH-API](https://github.com/mr-tbot/mesh-api): an off-grid AI and
+  API router for Meshtastic and MeshCore, with an MCP server and many
+  API extensions (Ollama, LM Studio, AI providers, Home Assistant).
+  It is a public command router: mesh nodes invoke commands and APIs.
+- [meshtastic-claude-bridge](https://github.com/lizTheDeveloper/meshtastic-claude-bridge):
+  Meshtastic to the Anthropic API, listening for trigger phrases in a
+  channel. A stateless API chatbot, Meshtastic only.
+- A long tail of channel bots and local LLM bridges (Ollama and LM
+  Studio bridges, MeshCore room server bots): mostly public bots that
+  answer anyone on a channel, and the local ones are offline by
+  design.
+
+How this project differs:
+
+- The endpoint is a personal agent, not a model API. The gateway host
+  is paired as a Muse Gadget, so mesh messages reach the same Muse
+  agent the owner talks to in the app, with its memory, tools and
+  approval flow. No API key, no bot persona, no stateless endpoint.
+- Private by design: direct messages only, and a node allowlist is
+  the authentication. Nothing here answers a channel or a stranger.
+- One daemon and one framing protocol over both meshes, with
+  delivery semantics tracked explicitly: dedupe, three separate
+  acknowledgements (LoRa delivery, Muse accepting the prompt, the
+  reply reaching the handheld), and no automatic retries on uncertain
+  delivery.
+
 ## License
 
 GPL-3.0-or-later. See `LICENSE`. Copyright (C) 2026 Rob Cerda.
